@@ -35,6 +35,13 @@ import org.jspecify.annotations.Nullable;
  * its articulated RagdollSimulation, and any expanding ground blood pools.
  */
 public final class RagdollCorpse {
+	public enum ArmorAudioStyle {
+		NONE,
+		LEATHER,
+		CHAIN,
+		PLATE
+	}
+
 	public final int entityId;
 	public final LivingEntityRenderState renderState;
 	public final RagdollSimulation simulation;
@@ -46,6 +53,8 @@ public final class RagdollCorpse {
 	public final boolean isWitherSkeleton;
 	public final boolean isSlime;
 	public final boolean hasArmor;
+	public final ArmorAudioStyle armorAudioStyle;
+	public final float armorCoverage;
 	public final float basePitch;
 	public final @Nullable RenderType baseRenderType;
 	public final int baseTintColor;
@@ -80,7 +89,8 @@ public final class RagdollCorpse {
 		boolean isSkeletal,
 		boolean isWitherSkeleton,
 		boolean isSlime,
-		boolean hasArmor,
+		ArmorAudioStyle armorAudioStyle,
+		float armorCoverage,
 		float basePitch,
 		@Nullable RenderType baseRenderType,
 		int baseTintColor,
@@ -98,7 +108,9 @@ public final class RagdollCorpse {
 		this.isSkeletal = isSkeletal;
 		this.isWitherSkeleton = isWitherSkeleton;
 		this.isSlime = isSlime;
-		this.hasArmor = hasArmor;
+		this.armorAudioStyle = armorAudioStyle != null ? armorAudioStyle : ArmorAudioStyle.NONE;
+		this.armorCoverage = Math.max(0.0f, Math.min(1.0f, armorCoverage));
+		this.hasArmor = this.armorAudioStyle != ArmorAudioStyle.NONE && this.armorCoverage > 0.0f;
 		this.basePitch = basePitch;
 		this.baseRenderType = baseRenderType;
 		this.baseTintColor = baseTintColor;
@@ -234,11 +246,12 @@ public final class RagdollCorpse {
 	}
 
 	public float evaluateLimbImpactSoundStrength(float limbImpact) {
-		if (this.limbSoundCooldownSeconds > 0.0f || limbImpact < 1.55f) {
+		float threshold = (this.armorAudioStyle == ArmorAudioStyle.PLATE && this.armorCoverage >= 0.35f) ? 1.30f : 1.55f;
+		if (this.limbSoundCooldownSeconds > 0.0f || limbImpact < threshold) {
 			return 0.0f;
 		}
 		this.limbSoundCooldownSeconds = 0.075f;
-		return Math.min(1.0f, (limbImpact - 1.35f) / 6.5f);
+		return Math.min(1.0f, (limbImpact - threshold + 0.20f) / 6.5f);
 	}
 
 	public boolean shouldEmitImpactBlood(float maxImpact) {

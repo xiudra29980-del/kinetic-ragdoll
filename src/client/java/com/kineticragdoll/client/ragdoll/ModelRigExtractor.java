@@ -615,17 +615,17 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.QUADRUPED || archetype == RigArchetype.CREEPER) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						-1.18f, 1.08f, -0.45f, 0.45f, -0.25f, 0.25f,
-						0.68f, 0.90f
+						-1.12f, 1.02f, -0.32f, 0.32f, -0.22f, 0.22f,
+						0.78f, 0.96f
 					);
 				}
-				// Humanoid / Villager legs: fold deeply forward, resist bending backward!
+				// Humanoid / Villager legs: fold deeply forward, resist bending backward or splaying into splits!
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					-1.50f, 0.42f,
-					isLeft ? -0.70f : -0.25f, isLeft ? 0.25f : 0.70f,
-					-0.36f, 0.36f,
-					0.72f, 0.95f
+					-1.40f, 0.36f,
+					isLeft ? -0.18f : -0.06f, isLeft ? 0.06f : 0.18f,
+					-0.16f, 0.16f,
+					1.25f, 1.18f
 				);
 			}
 			case WING -> {

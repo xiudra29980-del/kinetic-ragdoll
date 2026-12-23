@@ -35,6 +35,7 @@ import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.state.ArmedEntityRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -57,6 +58,7 @@ import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.equipment.Equippable;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix3f;
@@ -509,7 +511,7 @@ public final class RagdollManager {
 			boolean witherSkeletal = entity instanceof WitherSkeleton;
 			boolean isSlime = entity instanceof Slime;
 			sim.setWaterBuoyancyScale(metallic ? 0.62f : 1.85f);
-			boolean hasArmor = !entity.getItemBySlot(EquipmentSlot.CHEST).isEmpty() || !entity.getItemBySlot(EquipmentSlot.LEGS).isEmpty();
+			ArmorAcoustics armorAcoustics = classifyArmorAcoustics(entity);
 			float pitch = Math.max(0.65f, Math.min(1.35f, 1.0f / Math.max(entity.getScale(), 0.5f)));
 			BloodProfile bloodProfile = BloodProfile.forEntity(entity, cfg.realisticMobBloodColors);
 			GibProfile gibProfile = GibProfile.forEntity(entity);
@@ -525,7 +527,8 @@ public final class RagdollManager {
 				skeletal,
 				witherSkeletal,
 				isSlime,
-				hasArmor,
+				armorAcoustics.style(),
+				armorAcoustics.coverage(),
 				pitch,
 				rig.baseRenderType(),
 				rig.modelTint(),
@@ -897,6 +900,100 @@ public final class RagdollManager {
 		return swing >= 0.85f ? base * 1.40f : base * 0.85f;
 	}
 
+	private record ArmorAcoustics(RagdollCorpse.ArmorAudioStyle style, float coverage) {
+	}
+
+	private static ArmorAcoustics classifyArmorAcoustics(LivingEntity entity) {
+		EquipmentSlot[] slots = { EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET };
+		float[] weights = { 0.20f, 0.32f, 0.28f, 0.20f };
+
+		RagdollCorpse.ArmorAudioStyle bestStyle = RagdollCorpse.ArmorAudioStyle.NONE;
+		float plateOrChainCoverage = 0.0f;
+		float leatherCoverage = 0.0f;
+
+		for (int i = 0; i < slots.length; i++) {
+			ItemStack stack = entity.getItemBySlot(slots[i]);
+			if (stack.isEmpty()) {
+				continue;
+			}
+			Equippable eq = stack.get(DataComponents.EQUIPPABLE);
+			if (eq == null || eq.slot() != slots[i]) {
+				continue;
+			}
+			SoundEvent eqSound = eq.equipSound().value();
+			if (eqSound == SoundEvents.ARMOR_EQUIP_LEATHER.value()
+				|| eqSound == SoundEvents.ARMOR_EQUIP_TURTLE.value()
+				|| eqSound == SoundEvents.ARMOR_EQUIP_WOLF.value()
+				|| eqSound == SoundEvents.ARMOR_EQUIP_ELYTRA.value()
+				|| eqSound == SoundEvents.ARMOR_EQUIP_NAUTILUS.value()) {
+				leatherCoverage += weights[i];
+				if (bestStyle == RagdollCorpse.ArmorAudioStyle.NONE) {
+					bestStyle = RagdollCorpse.ArmorAudioStyle.LEATHER;
+				}
+			} else if (eqSound == SoundEvents.ARMOR_EQUIP_CHAIN.value()) {
+				plateOrChainCoverage += weights[i];
+				if (bestStyle != RagdollCorpse.ArmorAudioStyle.PLATE) {
+					bestStyle = RagdollCorpse.ArmorAudioStyle.CHAIN;
+				}
+			} else {
+				plateOrChainCoverage += weights[i];
+				bestStyle = RagdollCorpse.ArmorAudioStyle.PLATE;
+			}
+		}
+
+		float coverage = bestStyle == RagdollCorpse.ArmorAudioStyle.LEATHER ? leatherCoverage : plateOrChainCoverage;
+		return new ArmorAcoustics(bestStyle, Math.min(1.0f, coverage));
+	}
+
+	private static void playArmorCrashLayers(ClientLevel level, Vector3f p, RagdollCorpse corpse, float strength, boolean isLimb) {
+		if (!corpse.hasArmor) {
+			return;
+		}
+		float scale = Mth.clamp(0.42f + 0.58f * corpse.armorCoverage, 0.42f, 1.0f);
+		float jitter = (level.random.nextFloat() - 0.5f) * 0.12f;
+
+		switch (corpse.armorAudioStyle) {
+			case PLATE -> {
+				if (!isLimb) {
+					// Theatrical heavy riveted steel plate-armor crash (Macbeth battle armor hitting mud/stone)
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.HEAVY_CORE_FALL, SoundSource.NEUTRAL, Math.min(0.88f, (0.34f + strength * 0.54f) * scale), Mth.clamp(0.72f + jitter, 0.55f, 0.95f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.IRON_GOLEM_DAMAGE, SoundSource.NEUTRAL, Math.min(0.82f, (0.30f + strength * 0.52f) * scale), Mth.clamp(0.96f + jitter * 1.1f, 0.72f, 1.25f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.METAL_FALL, SoundSource.NEUTRAL, Math.min(0.80f, (0.28f + strength * 0.50f) * scale), Mth.clamp(0.74f + jitter, 0.56f, 1.02f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.ARMOR_EQUIP_IRON.value(), SoundSource.NEUTRAL, Math.min(0.85f, (0.38f + strength * 0.46f) * scale), Mth.clamp(0.80f + jitter * 1.2f, 0.62f, 1.10f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.CHAIN_HIT, SoundSource.NEUTRAL, Math.min(0.58f, (0.20f + strength * 0.36f) * scale), Mth.clamp(0.72f + jitter, 0.55f, 0.98f), false);
+					if (strength > 0.40f && scale >= 0.60f) {
+						level.playLocalSound(p.x, p.y, p.z, SoundEvents.IRON_GOLEM_HURT, SoundSource.NEUTRAL, Math.min(0.52f, (0.16f + strength * 0.34f) * scale), Mth.clamp(0.82f + jitter, 0.65f, 1.05f), false);
+					}
+				} else {
+					// Articulated greave / gauntlet / helmet secondary rattle & clank
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.METAL_HIT, SoundSource.NEUTRAL, Math.min(0.66f, (0.20f + strength * 0.44f) * scale), Mth.clamp(0.86f + jitter * 1.4f, 0.65f, 1.18f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.ARMOR_EQUIP_IRON.value(), SoundSource.NEUTRAL, Math.min(0.68f, (0.24f + strength * 0.42f) * scale), Mth.clamp(0.88f + jitter * 1.3f, 0.66f, 1.18f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.CHAIN_FALL, SoundSource.NEUTRAL, Math.min(0.50f, (0.14f + strength * 0.34f) * scale), Mth.clamp(0.76f + jitter, 0.58f, 1.02f), false);
+					if (strength > 0.40f) {
+						level.playLocalSound(p.x, p.y, p.z, SoundEvents.IRON_GOLEM_DAMAGE, SoundSource.NEUTRAL, Math.min(0.48f, (0.14f + strength * 0.32f) * scale), Mth.clamp(1.06f + jitter, 0.80f, 1.28f), false);
+					}
+				}
+			}
+			case CHAIN -> {
+				if (!isLimb) {
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.CHAIN_FALL, SoundSource.NEUTRAL, Math.min(0.68f, (0.24f + strength * 0.44f) * scale), Mth.clamp(0.80f + jitter, 0.62f, 1.05f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.ARMOR_EQUIP_CHAIN.value(), SoundSource.NEUTRAL, Math.min(0.72f, (0.28f + strength * 0.44f) * scale), Mth.clamp(0.84f + jitter, 0.65f, 1.08f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.CHAIN_HIT, SoundSource.NEUTRAL, Math.min(0.48f, (0.16f + strength * 0.32f) * scale), Mth.clamp(0.76f + jitter, 0.58f, 1.00f), false);
+				} else {
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.CHAIN_HIT, SoundSource.NEUTRAL, Math.min(0.44f, (0.14f + strength * 0.30f) * scale), Mth.clamp(0.88f + jitter, 0.68f, 1.12f), false);
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.ARMOR_EQUIP_CHAIN.value(), SoundSource.NEUTRAL, Math.min(0.46f, (0.16f + strength * 0.30f) * scale), Mth.clamp(0.92f + jitter, 0.72f, 1.15f), false);
+				}
+			}
+			case LEATHER -> {
+				if (!isLimb) {
+					level.playLocalSound(p.x, p.y, p.z, SoundEvents.ARMOR_EQUIP_LEATHER.value(), SoundSource.NEUTRAL, Math.min(0.46f, (0.16f + strength * 0.28f) * scale), Mth.clamp(0.88f + jitter, 0.70f, 1.10f), false);
+				}
+			}
+			case NONE -> {
+			}
+		}
+	}
+
 	private static void playCoreImpactSound(ClientLevel level, RagdollCorpse corpse, float strength) {
 		Vector3f p = corpse.getCorePosition();
 		if (corpse.isMetallic) {
@@ -911,6 +1008,7 @@ public final class RagdollManager {
 			if (strength > 0.38f) {
 				level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_BREAK, SoundSource.NEUTRAL, Math.min(0.32f, strength * 0.28f), pitch * 1.05f, false);
 			}
+			playArmorCrashLayers(level, p, corpse, strength, false);
 			return;
 		}
 		if (corpse.isSlime) {
@@ -920,14 +1018,13 @@ public final class RagdollManager {
 			return;
 		}
 
-		// Source-Engine / HL2 style heavy fleshy torso thud: sub-bass packed mud + low-pitched body fall + optional armor rattle
+		// Source-Engine / HL2 style heavy fleshy torso thud: sub-bass packed mud + low-pitched body fall + plate/chain armor crash
+		float armorAtten = corpse.armorAudioStyle == RagdollCorpse.ArmorAudioStyle.PLATE ? (1.0f - 0.38f * corpse.armorCoverage) : 1.0f;
 		float thumpPitch = Mth.clamp(corpse.basePitch * (0.60f + 0.10f * (1.0f - strength)), 0.46f, 0.95f);
 		float fallPitch = Mth.clamp(corpse.basePitch * (0.76f + 0.12f * (1.0f - strength)), 0.56f, 1.08f);
-		level.playLocalSound(p.x, p.y, p.z, SoundEvents.PACKED_MUD_FALL, SoundSource.NEUTRAL, Math.min(0.85f, 0.26f + strength * 0.54f), thumpPitch, false);
-		level.playLocalSound(p.x, p.y, p.z, SoundEvents.PLAYER_BIG_FALL, SoundSource.NEUTRAL, Math.min(0.65f, 0.18f + strength * 0.42f), fallPitch, false);
-		if (corpse.hasArmor) {
-			level.playLocalSound(p.x, p.y, p.z, SoundEvents.ARMOR_EQUIP_CHAIN.value(), SoundSource.NEUTRAL, Math.min(0.36f, 0.12f + strength * 0.24f), 0.86f, false);
-		}
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.PACKED_MUD_FALL, SoundSource.NEUTRAL, Math.min(0.85f, (0.26f + strength * 0.54f) * armorAtten), thumpPitch, false);
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.PLAYER_BIG_FALL, SoundSource.NEUTRAL, Math.min(0.65f, (0.18f + strength * 0.42f) * armorAtten), fallPitch, false);
+		playArmorCrashLayers(level, p, corpse, strength, false);
 	}
 
 	private static void playLimbImpactSound(ClientLevel level, RagdollCorpse corpse, Vector3f limbPos, float strength) {
@@ -937,15 +1034,18 @@ public final class RagdollManager {
 		}
 		if (corpse.isSkeletal) {
 			level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.BONE_BLOCK_FALL, SoundSource.NEUTRAL, Math.min(0.38f, 0.12f + strength * 0.25f), corpse.basePitch * 1.18f, false);
+			playArmorCrashLayers(level, limbPos, corpse, strength, true);
 			return;
 		}
 		if (corpse.isSlime) {
 			return;
 		}
-		// Secondary HL2 limb-slap / stair-roll cadence
+		// Secondary HL2 limb-slap / stair-roll cadence + armor greave/gauntlet clatter
+		float armorAtten = corpse.armorAudioStyle == RagdollCorpse.ArmorAudioStyle.PLATE ? (1.0f - 0.35f * corpse.armorCoverage) : 1.0f;
 		float slapPitch = Mth.clamp(corpse.basePitch * (0.80f + 0.12f * (1.0f - strength)), 0.58f, 1.15f);
-		level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.PLAYER_SMALL_FALL, SoundSource.NEUTRAL, Math.min(0.45f, 0.14f + strength * 0.28f), slapPitch, false);
-		level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.PACKED_MUD_HIT, SoundSource.NEUTRAL, Math.min(0.30f, 0.08f + strength * 0.20f), slapPitch * 0.86f, false);
+		level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.PLAYER_SMALL_FALL, SoundSource.NEUTRAL, Math.min(0.45f, (0.14f + strength * 0.28f) * armorAtten), slapPitch, false);
+		level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.PACKED_MUD_HIT, SoundSource.NEUTRAL, Math.min(0.30f, (0.08f + strength * 0.20f) * armorAtten), slapPitch * 0.86f, false);
+		playArmorCrashLayers(level, limbPos, corpse, strength, true);
 	}
 
 	private void gibCorpse(

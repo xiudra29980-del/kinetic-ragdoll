@@ -249,7 +249,7 @@ public final class RagdollJoint {
 
 			// Target world orientation of child: qParent * qGoal * clampedSwing * clampedTwist
 			this.qTargetWorld.set(this.parent.rot).mul(this.qGoal).mul(clampedSwingQ).mul(clampedTwistQ).normalize();
-			applyAngularAlignment(this.qTargetWorld, 4.0e-5f / (dt * dt), 1.0f);
+			applyAngularAlignment(this.qTargetWorld, 5.0e-6f / (dt * dt), 1.0f);
 		}
 
 		// Apply soft Euphoria muscle tone + residual ligament stiffness toward qGoal

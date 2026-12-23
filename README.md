@@ -1,6 +1,6 @@
 # Kinetic Ragdoll
 
-**Client-side articulated ragdoll physics mod for Minecraft Java Edition `1.21.11` (Fabric).**
+**Client-side articulated ragdoll physics mod for Minecraft Java Edition `1.21.11` (`main` branch) & `1.21.1` ([`mc/1.21.1` branch](https://github.com/xiudra29980-del/kinetic-ragdoll/tree/mc/1.21.1)) — Fabric.**
 
 Kinetic Ragdoll replaces rigid vanilla mob death animations with weighted, physically simulated corpses inspired by classic Source-Engine and Euphoria ragdoll systems—complete with initial dying muscle tone, anatomical joint limits, surface-aware friction and water buoyancy, layered impact audio, toggleable blood mist & ground pools, live and corpse arrow sticking, held-weapon disarming, and species-accurate Half-Life style gibbing.
 
@@ -41,9 +41,9 @@ Kinetic Ragdoll replaces rigid vanilla mob death animations with weighted, physi
 
 ## Requirements
 
-* **Minecraft**: `1.21.11`
-* **Mod Loader**: Fabric Loader `>=0.18.0`
-* **Dependencies**: Fabric API (`>=0.141.1`)
+* **Minecraft**: `1.21.11` (`main` branch) or `1.21.1` (`mc/1.21.1` branch)
+* **Mod Loader**: Fabric Loader `>=0.18.0` (`1.21.11`) / `>=0.16.0` (`1.21.1`)
+* **Dependencies**: Fabric API (`>=0.141.1` for `1.21.11` / `>=0.102.0` for `1.21.1`)
 * **Java**: Java `21+`
 * **Environment**: Client-side only (works in Singleplayer and any Vanilla / Fabric Multiplayer server).
 

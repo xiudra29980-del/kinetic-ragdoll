@@ -2,6 +2,11 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.4.1] - 2026-12-23
+### Fixed & Improved
+- **Tighter Humanoid Hip Constraints (Anti-Split Fix)**: Tightened biped outward leg abduction (`±0.18 rad`), inward adduction (`0.06 rad`), and axial twist (`±0.16 rad`), boosted hard angular stop stiffness (`5.0e-6f`), removed lateral leg reflex split bias, and ordered capsule self-collision before joint projection in every physics substep.
+- **Heavy Plate Armor Impact Acoustics**: Classified equipped armor across all four slots (`PLATE`, `CHAIN`, `LEATHER`) and layered resonant heavy breastplate thuds, steel clanks, and cascading secondary greave/gauntlet rattles when armored corpses hit the ground or tumble down stairs.
+
 ## [1.4.0] - 2026-12-23
 ### Added
 - **In-Game Settings Screen (`RagdollConfigScreen`)**: Added a full vanilla-styled scrollable configuration screen with section headers, presets, live sliders, toggles, Reset Defaults, and Clear All Corpses—accessible anytime via **`K`** hotkey (configurable in Controls), **`/ragdoll`** / **`/ragdoll menu`**, or **Mod Menu**'s Config button (Mod Menu remains optional).
