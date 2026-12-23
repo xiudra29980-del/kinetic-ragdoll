@@ -7,7 +7,11 @@
 	"authors": [
 		"Xiudra"
 	],
-	"contact": {},
+	"contact": {
+		"homepage": "https://modrinth.com/mod/kinetic-ragdoll",
+		"sources": "https://github.com/xiudra29980-del/kinetic-ragdoll",
+		"issues": "https://github.com/xiudra29980-del/kinetic-ragdoll/issues"
+	},
 	"license": "GPL-3.0-only",
 	"icon": "assets/kinetic_ragdoll/icon.png",
 	"environment": "client",

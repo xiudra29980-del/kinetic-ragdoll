@@ -19,8 +19,7 @@
 
 2. **GitHub 源代码托管（建议先做，履行 GPLv3 并补全源码链接）**
    * 本项目已经为你初始化好本地 Git 仓库，且按你选的 **`GPL-3.0-only`** 清理好了全部模板文件。
-   * 你只需要在 GitHub 网页新建一个名为 `kinetic-ragdoll` 的仓库，把本地仓库推送上去（建议公开，方便玩家查看源码证明安全，同时享受 GPLv3 强传染保护，也能做作者版权时间线存证）。
-   * 获得 GitHub 地址（例如 `https://github.com/<你的GitHub用户名>/kinetic-ragdoll`）后，可以填进 [fabric.mod.json](src/main/resources/fabric.mod.json) 的 `"contact"`（`"homepage"`, `"sources"`, `"issues"`）里。
+   * GitHub 源码仓库：`https://github.com/xiudra29980-del/kinetic-ragdoll`（已写入 [fabric.mod.json](src/main/resources/fabric.mod.json) 的 `"contact"` 中）。
 
 3. **Modrinth 后台创建项目建议设置**
    * **Name**：`Kinetic Ragdoll`
