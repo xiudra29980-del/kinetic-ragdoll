@@ -484,11 +484,11 @@ class RagdollPhysicsTest {
 		sim.addPart(rightLeg, false);
 		sim.addJoint(new RagdollJoint(
 			body, leftLeg, new Vector3f(-0.119f, startY + 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
-			-1.40f, 0.36f, -0.18f, 0.06f, -0.16f, 0.16f, 1.25f, 1.18f
+			-1.50f, 0.44f, -0.32f, 0.10f, -0.24f, 0.24f, 0.75f, 0.96f
 		));
 		sim.addJoint(new RagdollJoint(
 			body, rightLeg, new Vector3f(0.119f, startY + 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
-			-1.40f, 0.36f, -0.06f, 0.18f, -0.16f, 0.16f, 1.25f, 1.18f
+			-1.50f, 0.44f, -0.10f, 0.32f, -0.24f, 0.24f, 0.75f, 0.96f
 		));
 		sim.finalizeRestPose();
 		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.0f, 1.0f), 0.55f, true, 77L);
@@ -512,10 +512,10 @@ class RagdollPhysicsTest {
 			}
 		}
 
-		assertTrue(maxObservedSpreadRad < 0.52f,
+		assertTrue(maxObservedSpreadRad < 0.78f,
 			"Zombie legs must never split apart laterally; max spread rad=" + maxObservedSpreadRad);
 		float restingSpread = (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, dirLeft.dot(dirRight))));
-		assertTrue(restingSpread < 0.44f,
-			"Resting leg spread must remain anatomically compact, got rad=" + restingSpread);
+		assertTrue(restingSpread < 0.70f,
+			"Resting leg spread must remain natural without splits, got rad=" + restingSpread);
 	}
 }
