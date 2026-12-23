@@ -715,10 +715,10 @@ public final class ModelRigExtractor {
 				}
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					-1.50f, 0.44f,
-					isLeft ? -0.32f : -0.10f, isLeft ? 0.10f : 0.32f,
-					-0.24f, 0.24f,
-					0.75f, 0.96f
+					-1.46f, 0.38f,
+					isLeft ? -0.22f : -0.07f, isLeft ? 0.07f : 0.22f,
+					-0.18f, 0.18f,
+					0.82f, 1.02f
 				);
 			}
 			case WING -> {
