@@ -11,6 +11,7 @@ import com.kineticragdoll.physics.RagdollSimulation;
 import com.kineticragdoll.physics.RigidBodyPart;
 import com.kineticragdoll.physics.WorldCollider;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -19,8 +20,8 @@ import java.util.Set;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.SubmitNodeCollector;
-import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.sounds.SoundEvents;
@@ -154,10 +155,10 @@ public final class SeveredLimbProp {
 		this.simulation.applyRadialExplosion(center, radius, strength, seed);
 	}
 
-	public void submit(
+	public void render(
 		ClientLevel level,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector,
+		MultiBufferSource bufferSource,
 		Vec3 cameraPos,
 		RagdollConfig cfg
 	) {
@@ -176,7 +177,7 @@ public final class SeveredLimbProp {
 
 		if (cfg.bloodEnabled && cfg.bloodPoolEnabled && !this.limbPools.isEmpty()) {
 			for (int i = 0; i < this.limbPools.size(); i++) {
-				this.limbPools.get(i).submitGeometry(level, poseStack, submitNodeCollector, cameraPos, remaining, cfg);
+				this.limbPools.get(i).render(level, poseStack, bufferSource, cameraPos, remaining, cfg);
 			}
 		}
 
@@ -190,23 +191,12 @@ public final class SeveredLimbProp {
 		poseStack.translate((float) dx, (float) (dy - sinkY), (float) dz);
 		poseStack.mulPose(this.body.rot);
 		poseStack.scale(this.rendererScale, this.rendererScale, this.rendererScale);
-		submitNodeCollector.submitModelPart(
-			this.detachedModelPart,
-			poseStack,
-			this.renderType,
-			light,
-			OverlayTexture.NO_OVERLAY,
-			null,
-			false,
-			false,
-			this.tintColor,
-			null,
-			0
-		);
+		VertexConsumer vc = bufferSource.getBuffer(this.renderType);
+		this.detachedModelPart.render(poseStack, vc, light, OverlayTexture.NO_OVERLAY, this.tintColor);
 		poseStack.popPose();
 
 		for (int i = 0; i < this.attachedArrows.size(); i++) {
-			this.attachedArrows.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, sinkY);
+			this.attachedArrows.get(i).render(level, poseStack, bufferSource, cameraPos, sinkY);
 		}
 	}
 

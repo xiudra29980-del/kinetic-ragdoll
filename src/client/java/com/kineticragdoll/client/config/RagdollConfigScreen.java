@@ -7,17 +7,19 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
+import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.OptionsSubScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
-import org.jspecify.annotations.Nullable;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * Native vanilla-styled settings menu for Kinetic Ragdoll, accessible via hotkey (K),
@@ -39,7 +41,7 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		RagdollConfig cfg = RagdollConfig.get();
 
 		// Section 1: Core Physics & Presets
-		this.list.addHeader(Component.translatable("kinetic_ragdoll.screen.section.physics"));
+		addSectionHeader("kinetic_ragdoll.screen.section.physics");
 		this.list.addSmall(
 			boolButton("kinetic_ragdoll.option.enabled", () -> cfg.enabled, val -> {
 				cfg.enabled = val;
@@ -71,7 +73,7 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		);
 
 		// Section 2: Blood Mist, Pools & Half-Life Gibbing
-		this.list.addHeader(Component.translatable("kinetic_ragdoll.screen.section.blood_gib"));
+		addSectionHeader("kinetic_ragdoll.screen.section.blood_gib");
 		this.list.addSmall(
 			boolButton("kinetic_ragdoll.option.blood_enabled", () -> cfg.bloodEnabled, val -> cfg.bloodEnabled = val),
 			boolButton("kinetic_ragdoll.option.combat_blood", () -> cfg.combatBloodEnabled, val -> cfg.combatBloodEnabled = val)
@@ -98,7 +100,7 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		);
 
 		// Section 3: Interactions, Weapons, Arrows & Audio
-		this.list.addHeader(Component.translatable("kinetic_ragdoll.screen.section.interactions"));
+		addSectionHeader("kinetic_ragdoll.screen.section.interactions");
 		this.list.addSmall(
 			boolButton("kinetic_ragdoll.option.disarm_enabled", () -> cfg.disarmOnDeath, val -> cfg.disarmOnDeath = val),
 			floatSlider("kinetic_ragdoll.option.disarm_chance", 0.0, 1.0, 0.05, "%.0f%%", () -> (double) cfg.disarmChance, val -> cfg.disarmChance = val.floatValue(), true)
@@ -117,7 +119,7 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		);
 
 		// Section 4: Utilities
-		this.list.addHeader(Component.translatable("kinetic_ragdoll.screen.section.actions"));
+		addSectionHeader("kinetic_ragdoll.screen.section.actions");
 		Button clearBtn = Button.builder(
 			Component.translatable("kinetic_ragdoll.action.clear"),
 			btn -> RagdollManager.getInstance().clearAll()
@@ -154,12 +156,21 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		return button;
 	}
 
+	private void addSectionHeader(String translationKey) {
+		if (this.list == null) {
+			return;
+		}
+		Component label = Component.translatable(translationKey).withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD);
+		StringWidget header = new StringWidget(310, 20, label, Minecraft.getInstance().font).alignCenter();
+		this.list.addSmall(header, null);
+	}
+
 	private CycleButton<PhysicsConfig.Preset> presetButton(RagdollConfig cfg) {
 		CycleButton<PhysicsConfig.Preset> button = CycleButton.<PhysicsConfig.Preset>builder(
-				preset -> Component.translatable("kinetic_ragdoll.preset." + preset.name().toLowerCase(Locale.ROOT)),
-				() -> cfg.preset
+				preset -> Component.translatable("kinetic_ragdoll.preset." + preset.name().toLowerCase(Locale.ROOT))
 			)
 			.withValues(PhysicsConfig.Preset.values())
+			.withInitialValue(cfg.preset)
 			.withTooltip(preset -> Tooltip.create(Component.translatable("kinetic_ragdoll.preset." + preset.name().toLowerCase(Locale.ROOT) + ".tip")))
 			.create(Component.translatable("kinetic_ragdoll.option.preset"), (btn, val) -> {
 				cfg.applyPreset(val);
@@ -172,9 +183,9 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 	private CycleButton<Boolean> bloodColorButton(RagdollConfig cfg) {
 		CycleButton<Boolean> button = CycleButton.booleanBuilder(
 				Component.translatable("kinetic_ragdoll.option.blood_colors.realistic"),
-				Component.translatable("kinetic_ragdoll.option.blood_colors.red"),
-				cfg.realisticMobBloodColors
+				Component.translatable("kinetic_ragdoll.option.blood_colors.red")
 			)
+			.withInitialValue(cfg.realisticMobBloodColors)
 			.create(Component.translatable("kinetic_ragdoll.option.blood_colors"), (btn, val) -> {
 				cfg.realisticMobBloodColors = val;
 				cfg.save();

@@ -1,14 +1,15 @@
 package com.kineticragdoll.client.blood;
 
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.particle.SingleQuadParticle;
+import net.minecraft.client.particle.ParticleRenderType;
+import net.minecraft.client.particle.TextureSheetParticle;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.util.Mth;
 
 /**
  * Fine, translucent crimson blood mist particle imitating GTA IV's brief directional blood vapor puff.
  */
-public final class BloodMistParticle extends SingleQuadParticle {
+public final class BloodMistParticle extends TextureSheetParticle {
 	private final float startAlpha;
 	private final float growthPerTick;
 	private final float fadeExponent;
@@ -52,7 +53,8 @@ public final class BloodMistParticle extends SingleQuadParticle {
 		float friction,
 		float fadeExponent
 	) {
-		super(level, x, y, z, sprite);
+		super(level, x, y, z);
+		this.setSprite(sprite);
 		this.xd = vx;
 		this.yd = vy;
 		this.zd = vz;
@@ -73,8 +75,8 @@ public final class BloodMistParticle extends SingleQuadParticle {
 	}
 
 	@Override
-	public SingleQuadParticle.Layer getLayer() {
-		return SingleQuadParticle.Layer.TRANSLUCENT;
+	public ParticleRenderType getRenderType() {
+		return ParticleRenderType.PARTICLE_SHEET_TRANSLUCENT;
 	}
 
 	@Override

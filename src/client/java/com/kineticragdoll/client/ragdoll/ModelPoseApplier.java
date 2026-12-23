@@ -1,7 +1,10 @@
 package com.kineticragdoll.client.ragdoll;
 
 import com.kineticragdoll.client.mixin.ModelPartAccessor;
+import com.kineticragdoll.physics.RotationUtils;
+import java.util.List;
 import java.util.Map;
+import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.model.geom.ModelPart;
 import org.joml.Quaternionf;
@@ -15,20 +18,25 @@ public final class ModelPoseApplier {
 	private ModelPoseApplier() {
 	}
 
-	public static void apply(Model<?> model, RagdollPoseSnapshot snapshot) {
+	public static void apply(Model model, RagdollPoseSnapshot snapshot) {
 		if (model == null || snapshot == null) {
 			return;
 		}
-		ModelPart root = model.root();
-		applyRecursive(
-			"root",
-			null,
-			root,
-			snapshot.targets(),
-			new Vector3f(0.0f, 0.0f, 0.0f),
-			new Quaternionf(),
-			new Vector3f(1.0f, 1.0f, 1.0f)
-		);
+		boolean young = model instanceof EntityModel<?> em && em.young;
+		List<ModelRigHelper.TopLevelPart> sections = ModelRigHelper.getTopLevelParts(model, young);
+		for (int i = 0; i < sections.size(); i++) {
+			ModelRigHelper.TopLevelPart sec = sections.get(i);
+			applyRecursive(
+				sec.name(),
+				null,
+				sec.part(),
+				snapshot.targets(),
+				new Vector3f(0.0f, 0.0f, 0.0f),
+				new Quaternionf(),
+				new Vector3f(1.0f, 1.0f, 1.0f),
+				sec.groupScale()
+			);
+		}
 	}
 
 	private static void applyRecursive(
@@ -38,7 +46,8 @@ public final class ModelPoseApplier {
 		Map<String, RagdollPoseSnapshot.PartTarget> targets,
 		Vector3f parentPosPx,
 		Quaternionf parentRot,
-		Vector3f parentScale
+		Vector3f parentScale,
+		float extraGroupScale
 	) {
 		RagdollPoseSnapshot.PartTarget target = parentName != null ? targets.get(parentName + "/" + name) : null;
 		if (target == null) {
@@ -56,7 +65,7 @@ public final class ModelPoseApplier {
 			relPosPx.div(sx, sy, sz);
 
 			Quaternionf localRot = new Quaternionf(parentRot).conjugate().mul(target.modelRot()).normalize();
-			Vector3f euler = localRot.getEulerAnglesZYX(new Vector3f());
+			Vector3f euler = RotationUtils.toEulerZYX(localRot, new Vector3f());
 
 			part.x = relPosPx.x;
 			part.y = relPosPx.y;
@@ -81,14 +90,14 @@ public final class ModelPoseApplier {
 		}
 
 		Vector3f currScale = new Vector3f(
-			parentScale.x * part.xScale,
-			parentScale.y * part.yScale,
-			parentScale.z * part.zScale
+			parentScale.x * part.xScale * extraGroupScale,
+			parentScale.y * part.yScale * extraGroupScale,
+			parentScale.z * part.zScale * extraGroupScale
 		);
 
 		Map<String, ModelPart> children = ((ModelPartAccessor) (Object) part).kineticRagdoll$getChildren();
 		for (Map.Entry<String, ModelPart> entry : children.entrySet()) {
-			applyRecursive(entry.getKey(), name, entry.getValue(), targets, currPosPx, currRot, currScale);
+			applyRecursive(entry.getKey(), name, entry.getValue(), targets, currPosPx, currRot, currScale, 1.0f);
 		}
 	}
 }

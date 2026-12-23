@@ -27,14 +27,11 @@ import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
-import net.minecraft.client.renderer.entity.state.ArmedEntityRenderState;
-import net.minecraft.client.renderer.entity.state.EntityRenderState;
-import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -44,16 +41,17 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.animal.golem.IronGolem;
+import net.minecraft.world.entity.animal.IronGolem;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.monster.AbstractSkeleton;
 import net.minecraft.world.entity.monster.Slime;
-import net.minecraft.world.entity.monster.skeleton.AbstractSkeleton;
-import net.minecraft.world.entity.monster.skeleton.WitherSkeleton;
+import net.minecraft.world.entity.monster.WitherSkeleton;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
-import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
+import net.minecraft.world.entity.projectile.AbstractArrow;
+import net.minecraft.world.entity.projectile.ThrownTrident;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -173,15 +171,16 @@ public final class RagdollManager {
 		return this.liveArrowTracker.hasArrows(entityId);
 	}
 
-	public <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> void bindAndRenderLiveArrows(
-		int entityId,
-		LivingEntityRenderer<T, S, M> renderer,
+	public <T extends LivingEntity, M extends EntityModel<T>> void bindAndRenderLiveArrows(
+		T entity,
+		LivingEntityRenderer<T, M> renderer,
 		M model,
-		S state,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector
+		MultiBufferSource bufferSource,
+		int packedLight,
+		float partialTick
 	) {
-		this.liveArrowTracker.bindAndRenderLiveArrows(entityId, renderer, model, state, poseStack, submitNodeCollector);
+		this.liveArrowTracker.bindAndRenderLiveArrows(entity, renderer, model, poseStack, bufferSource, packedLight, partialTick);
 	}
 
 	public boolean shouldRagdoll(LivingEntity entity) {
@@ -412,27 +411,18 @@ public final class RagdollManager {
 
 		Minecraft mc = Minecraft.getInstance();
 		EntityRenderDispatcher dispatcher = mc.getEntityRenderDispatcher();
-		EntityRenderer<? super LivingEntity, ?> rawRenderer = dispatcher.getRenderer(entity);
-		if (!(rawRenderer instanceof LivingEntityRenderer<?, ?, ?>)) {
+		EntityRenderer<? super LivingEntity> rawRenderer = dispatcher.getRenderer(entity);
+		if (!(rawRenderer instanceof LivingEntityRenderer<?, ?>)) {
 			return;
 		}
 
 		try {
-			LivingEntityRenderer<LivingEntity, LivingEntityRenderState, ?> renderer =
-				(LivingEntityRenderer<LivingEntity, LivingEntityRenderState, ?>) rawRenderer;
-			EntityRenderState extracted = dispatcher.extractEntity(entity, 1.0F);
-			if (!(extracted instanceof LivingEntityRenderState state)) {
-				return;
-			}
-			// Reset vanilla death tilt so initial extract matches standing pose at exact moment of death
-			state.deathTime = 0.0f;
+			LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>> renderer =
+				(LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>>) rawRenderer;
 
 			RagdollConfig cfg = RagdollConfig.get();
 			PhysicsConfig physCfg = cfg.toPhysicsConfig();
-			ModelRigExtractor.ExtractedRig rig = ModelRigExtractor.extract(entity, renderer, state, physCfg);
-			// Prevent LivingEntityRenderer bed-offset translation after extraction
-			state.pose = net.minecraft.world.entity.Pose.STANDING;
-			state.bedOrientation = null;
+			ModelRigExtractor.ExtractedRig rig = ModelRigExtractor.extract(entity, renderer, physCfg);
 			RagdollSimulation sim = rig.simulation();
 
 			// Base entity momentum
@@ -499,11 +489,6 @@ public final class RagdollManager {
 				);
 			}
 
-			// Disarm held weapons with configured probability before corpse/gib fork
-			if (cfg.disarmOnDeath && cfg.disarmChance > 0.0f && state instanceof ArmedEntityRenderState armed) {
-				disarmHeldWeapons(entity, armed, sim, impactDir, cfg, physCfg);
-			}
-
 			boolean metallic = entity instanceof IronGolem;
 			boolean skeletal = entity instanceof AbstractSkeleton;
 			boolean witherSkeletal = entity instanceof WitherSkeleton;
@@ -516,7 +501,7 @@ public final class RagdollManager {
 
 			RagdollCorpse corpse = new RagdollCorpse(
 				entity.getId(),
-				state,
+				entity,
 				sim,
 				rig.renderBaseInv(),
 				bloodProfile,
@@ -531,15 +516,20 @@ public final class RagdollManager {
 				rig.modelTint(),
 				rig.modelPartsByName(),
 				rig.partScaleByName(),
-				rig.syncedSiblingOffsets()
+				rig.syncedSiblings()
 			);
 			if (recent && rec.lastMotionPerTick != null) {
 				corpse.markAppliedMotionPacketImpulse();
 			}
 
+			// Disarm held weapons with configured probability before corpse/gib fork
+			if (cfg.disarmOnDeath && cfg.disarmChance > 0.0f) {
+				disarmHeldWeapons(entity, corpse, sim, impactDir, cfg, physCfg);
+			}
+
 			// Transfer both live-bound arrows and any pending final-hit arrows onto nearest/exact simulated limbs
 			if (cfg.stuckArrowsEnabled && this.liveArrowTracker.hasArrows(entity.getId())) {
-				this.liveArrowTracker.transferToCorpse(entity, renderer, state, corpse, now);
+				this.liveArrowTracker.transferToCorpse(entity, renderer, corpse, now);
 			} else if (mc.level != null) {
 				this.liveArrowTracker.pruneStale(mc.level, now);
 			}
@@ -569,24 +559,25 @@ public final class RagdollManager {
 
 	private void disarmHeldWeapons(
 		LivingEntity entity,
-		ArmedEntityRenderState armed,
+		RagdollCorpse corpse,
 		RagdollSimulation sim,
 		Vector3f impactDir,
 		RagdollConfig cfg,
 		PhysicsConfig physCfg
 	) {
 		RandomSource rng = entity.getRandom();
-		if (!armed.rightHandItemStack.isEmpty() && rng.nextFloat() < cfg.disarmChance) {
-			ItemStack dropped = armed.rightHandItemStack.copy();
-			armed.rightHandItemState.clear();
-			armed.rightHandItemStack = ItemStack.EMPTY;
-			spawnDisarmedWeaponProp(dropped, sim, "right_arm", impactDir, rng, cfg, physCfg);
+		String mainArmName = entity.getMainArm() == HumanoidArm.LEFT ? "left_arm" : "right_arm";
+		String offArmName = entity.getMainArm() == HumanoidArm.LEFT ? "right_arm" : "left_arm";
+
+		ItemStack mainHand = entity.getMainHandItem();
+		if (!mainHand.isEmpty() && rng.nextFloat() < cfg.disarmChance) {
+			corpse.disarmedMainHand = true;
+			spawnDisarmedWeaponProp(mainHand.copy(), sim, mainArmName, impactDir, rng, cfg, physCfg);
 		}
-		if (!armed.leftHandItemStack.isEmpty() && rng.nextFloat() < cfg.disarmChance * 0.72f) {
-			ItemStack dropped = armed.leftHandItemStack.copy();
-			armed.leftHandItemState.clear();
-			armed.leftHandItemStack = ItemStack.EMPTY;
-			spawnDisarmedWeaponProp(dropped, sim, "left_arm", impactDir, rng, cfg, physCfg);
+		ItemStack offHand = entity.getOffhandItem();
+		if (!offHand.isEmpty() && rng.nextFloat() < cfg.disarmChance * 0.72f) {
+			corpse.disarmedOffHand = true;
+			spawnDisarmedWeaponProp(offHand.copy(), sim, offArmName, impactDir, rng, cfg, physCfg);
 		}
 	}
 
@@ -1153,50 +1144,40 @@ public final class RagdollManager {
 			.normalize();
 	}
 
-	public void submitWorldProps(
+	public void renderWorld(
 		ClientLevel level,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector,
+		MultiBufferSource bufferSource,
+		Frustum frustum,
 		Vec3 cameraPos
 	) {
 		RagdollConfig cfg = RagdollConfig.get();
-		if (!cfg.enabled || level == null) {
+		if (!cfg.enabled || level == null || poseStack == null || bufferSource == null) {
 			return;
 		}
 		if (cfg.bloodEnabled && cfg.bloodPoolEnabled && !this.lingeringPools.isEmpty()) {
 			for (int i = 0; i < this.lingeringPools.size(); i++) {
 				LingeringPool lp = this.lingeringPools.get(i);
-				lp.pool.submitGeometry(level, poseStack, submitNodeCollector, cameraPos, lp.remainingSeconds, cfg);
+				lp.pool.render(level, poseStack, bufferSource, cameraPos, lp.remainingSeconds, cfg);
 			}
 		}
 		if (!this.corpsesByEntityId.isEmpty()) {
 			for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
-				corpse.submitBloodPools(level, poseStack, submitNodeCollector, cameraPos, cfg);
-				corpse.submitStuckArrows(level, poseStack, submitNodeCollector, cameraPos, cfg);
+				if (corpse.isVisible(frustum, cameraPos)) {
+					corpse.render(level, poseStack, bufferSource, cameraPos, cfg);
+					corpse.renderStuckArrows(level, poseStack, bufferSource, cameraPos, cfg);
+				}
+				corpse.renderBloodPools(level, poseStack, bufferSource, cameraPos, cfg);
 			}
 		}
 		for (int i = 0; i < this.itemProps.size(); i++) {
-			this.itemProps.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, cfg);
+			this.itemProps.get(i).render(level, poseStack, bufferSource, cameraPos, cfg);
 		}
 		for (int i = 0; i < this.severedLimbs.size(); i++) {
-			this.severedLimbs.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, cfg);
+			this.severedLimbs.get(i).render(level, poseStack, bufferSource, cameraPos, cfg);
 		}
-	}
-
-	public void collectVisibleRenderStates(
-		ClientLevel level,
-		Frustum frustum,
-		Vec3 cameraPos,
-		List<EntityRenderState> outRenderStates
-	) {
-		if (!RagdollConfig.get().enabled || this.corpsesByEntityId.isEmpty() || level == null) {
-			return;
-		}
-		RagdollConfig cfg = RagdollConfig.get();
-		for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
-			if (corpse.isVisible(frustum, cameraPos)) {
-				outRenderStates.add(corpse.prepareRenderState(level, cfg));
-			}
+		if (bufferSource instanceof MultiBufferSource.BufferSource bs) {
+			bs.endLastBatch();
 		}
 	}
 }

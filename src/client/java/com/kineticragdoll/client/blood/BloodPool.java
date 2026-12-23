@@ -10,12 +10,12 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.SubmitNodeCollector;
-import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.Identifier;
-import net.minecraft.util.ARGB;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.FastColor;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.Vec3;
@@ -88,10 +88,10 @@ public final class BloodPool {
 		return dx * dx + dz * dz;
 	}
 
-	public void submitGeometry(
+	public void render(
 		ClientLevel level,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector,
+		MultiBufferSource bufferSource,
 		Vec3 cameraPos,
 		float corpseRemainingSeconds,
 		RagdollConfig cfg
@@ -142,9 +142,11 @@ public final class BloodPool {
 		// Subtle coagulation darkening over first 10 seconds
 		float coag = Mth.clamp(this.ageSeconds / 10.0f, 0.0f, 1.0f);
 		float dark = Mth.lerp(coag, 1.0f, 0.68f);
-		int color = ARGB.colorFromFloat(finalAlpha, this.profile.r() * dark, this.profile.g() * dark, this.profile.b() * dark);
+		int color = FastColor.ARGB32.colorFromFloat(finalAlpha, this.profile.r() * dark, this.profile.g() * dark, this.profile.b() * dark);
 
-		List<PatchRenderItem> items = new ArrayList<>(this.scratchPatches.size());
+		ResourceLocation texId = BloodTextureRegistry.getPoolTexture(this.textureVariant);
+		VertexConsumer vc = bufferSource.getBuffer(RenderType.entityTranslucent(texId, false));
+		PoseStack.Pose pose = poseStack.last();
 		for (int i = 0; i < this.scratchPatches.size(); i++) {
 			BloodPoolClipper.ClippedPatch p = this.scratchPatches.get(i);
 			BlockPos lightPos = BlockPos.containing((p.minX() + p.maxX()) * 0.5, p.y() + 0.05, (p.minZ() + p.maxZ()) * 0.5);
@@ -152,30 +154,16 @@ public final class BloodPool {
 				level.getBrightness(LightLayer.BLOCK, lightPos),
 				level.getBrightness(LightLayer.SKY, lightPos)
 			);
-			items.add(new PatchRenderItem(
-				(float) (p.minX() - cameraPos.x),
-				(float) (p.y() - cameraPos.y),
-				(float) (p.minZ() - cameraPos.z),
-				(float) (p.maxX() - cameraPos.x),
-				(float) (p.maxZ() - cameraPos.z),
-				p.u0(),
-				p.v0(),
-				p.u1(),
-				p.v1(),
-				light
-			));
+			float x0 = (float) (p.minX() - cameraPos.x);
+			float y = (float) (p.y() - cameraPos.y);
+			float z0 = (float) (p.minZ() - cameraPos.z);
+			float x1 = (float) (p.maxX() - cameraPos.x);
+			float z1 = (float) (p.maxZ() - cameraPos.z);
+			emitVertex(pose, vc, x0, y, z0, p.u0(), p.v0(), color, light);
+			emitVertex(pose, vc, x0, y, z1, p.u0(), p.v1(), color, light);
+			emitVertex(pose, vc, x1, y, z1, p.u1(), p.v1(), color, light);
+			emitVertex(pose, vc, x1, y, z0, p.u1(), p.v0(), color, light);
 		}
-
-		Identifier texId = BloodTextureRegistry.getPoolTexture(this.textureVariant);
-		submitNodeCollector.submitCustomGeometry(poseStack, RenderTypes.entityTranslucent(texId, false), (pose, vc) -> {
-			for (int i = 0; i < items.size(); i++) {
-				PatchRenderItem q = items.get(i);
-				emitVertex(pose, vc, q.x0, q.y, q.z0, q.u0, q.v0, color, q.light);
-				emitVertex(pose, vc, q.x0, q.y, q.z1, q.u0, q.v1, color, q.light);
-				emitVertex(pose, vc, q.x1, q.y, q.z1, q.u1, q.v1, color, q.light);
-				emitVertex(pose, vc, q.x1, q.y, q.z0, q.u1, q.v0, color, q.light);
-			}
-		});
 	}
 
 	private static void emitVertex(
@@ -195,11 +183,5 @@ public final class BloodPool {
 			.setOverlay(OverlayTexture.NO_OVERLAY)
 			.setLight(light)
 			.setNormal(pose, 0.0f, 1.0f, 0.0f);
-	}
-
-	private record PatchRenderItem(
-		float x0, float y, float z0, float x1, float z1,
-		float u0, float v0, float u1, float v1, int light
-	) {
 	}
 }

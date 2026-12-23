@@ -1,7 +1,8 @@
 package com.kineticragdoll.client.blood;
 
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.particle.SingleQuadParticle;
+import net.minecraft.client.particle.ParticleRenderType;
+import net.minecraft.client.particle.TextureSheetParticle;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.util.Mth;
 
@@ -9,7 +10,7 @@ import net.minecraft.util.Mth;
  * Ballistic Minecraft-style liquid blood droplet that sprays along impact vectors,
  * arcs under gravity, and splatters/fades upon hitting floors or walls.
  */
-public final class BloodDropletParticle extends SingleQuadParticle {
+public final class BloodDropletParticle extends TextureSheetParticle {
 	private int groundedTicks;
 	private final int maxGroundedTicks;
 
@@ -28,7 +29,8 @@ public final class BloodDropletParticle extends SingleQuadParticle {
 		float size,
 		int lifetimeTicks
 	) {
-		super(level, x, y, z, sprite);
+		super(level, x, y, z);
+		this.setSprite(sprite);
 		this.xd = vx;
 		this.yd = vy;
 		this.zd = vz;
@@ -46,8 +48,8 @@ public final class BloodDropletParticle extends SingleQuadParticle {
 	}
 
 	@Override
-	public SingleQuadParticle.Layer getLayer() {
-		return SingleQuadParticle.Layer.TRANSLUCENT;
+	public ParticleRenderType getRenderType() {
+		return ParticleRenderType.PARTICLE_SHEET_TRANSLUCENT;
 	}
 
 	@Override

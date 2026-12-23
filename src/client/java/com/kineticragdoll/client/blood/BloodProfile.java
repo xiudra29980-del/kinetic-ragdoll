@@ -1,11 +1,11 @@
 package com.kineticragdoll.client.blood;
 
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.animal.bee.Bee;
-import net.minecraft.world.entity.animal.golem.CopperGolem;
-import net.minecraft.world.entity.animal.golem.IronGolem;
-import net.minecraft.world.entity.animal.golem.SnowGolem;
+import net.minecraft.world.entity.animal.Bee;
+import net.minecraft.world.entity.animal.IronGolem;
+import net.minecraft.world.entity.animal.SnowGolem;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
+import net.minecraft.world.entity.monster.AbstractSkeleton;
 import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.EnderMan;
@@ -15,11 +15,9 @@ import net.minecraft.world.entity.monster.MagmaCube;
 import net.minecraft.world.entity.monster.Shulker;
 import net.minecraft.world.entity.monster.Silverfish;
 import net.minecraft.world.entity.monster.Slime;
+import net.minecraft.world.entity.monster.Spider;
 import net.minecraft.world.entity.monster.Vex;
 import net.minecraft.world.entity.monster.breeze.Breeze;
-import net.minecraft.world.entity.monster.creaking.Creaking;
-import net.minecraft.world.entity.monster.skeleton.AbstractSkeleton;
-import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.warden.Warden;
 
 /**
@@ -47,14 +45,12 @@ public record BloodProfile(
 		}
 		if (entity instanceof AbstractSkeleton
 			|| entity instanceof IronGolem
-			|| entity instanceof CopperGolem
 			|| entity instanceof SnowGolem
 			|| entity instanceof Blaze
 			|| entity instanceof Breeze
 			|| entity instanceof Vex
 			|| entity instanceof WitherBoss
-			|| entity instanceof MagmaCube
-			|| entity instanceof Creaking) {
+			|| entity instanceof MagmaCube) {
 			return NONE;
 		}
 		if (entity instanceof Warden) {

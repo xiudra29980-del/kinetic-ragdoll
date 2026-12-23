@@ -14,29 +14,33 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.culling.Frustum;
-import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
-import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
-import org.jspecify.annotations.Nullable;
 
 /**
- * Live client-side ragdoll corpse owning both its detached RenderState snapshot,
- * its articulated RagdollSimulation, and any expanding ground blood pools.
+ * Live client-side ragdoll corpse owning a frozen LivingEntity visual handle,
+ * its articulated RagdollSimulation, expanding ground blood pools, and stuck arrows.
  */
 public final class RagdollCorpse {
 	public final int entityId;
-	public final LivingEntityRenderState renderState;
+	public final LivingEntity entity;
 	public final RagdollSimulation simulation;
 	public final Matrix4f renderBaseInv;
 	public final BloodProfile bloodProfile;
@@ -51,7 +55,9 @@ public final class RagdollCorpse {
 	public final int baseTintColor;
 	public final Map<String, ModelPart> modelParts;
 	public final Map<String, Float> partScales;
-	public final Map<String, Vector3f> syncedSiblingOffsets;
+	public final Map<String, ModelRigExtractor.SyncedSibling> syncedSiblings;
+	public boolean disarmedMainHand;
+	public boolean disarmedOffHand;
 
 	private final List<BloodPool> bloodPools = new ArrayList<>(3);
 	private final List<StuckArrowAttachment> stuckArrows = new ArrayList<>(4);
@@ -71,7 +77,7 @@ public final class RagdollCorpse {
 
 	public RagdollCorpse(
 		int entityId,
-		LivingEntityRenderState renderState,
+		LivingEntity entity,
 		RagdollSimulation simulation,
 		Matrix4f renderBaseInv,
 		BloodProfile bloodProfile,
@@ -86,10 +92,10 @@ public final class RagdollCorpse {
 		int baseTintColor,
 		Map<String, ModelPart> modelParts,
 		Map<String, Float> partScales,
-		Map<String, Vector3f> syncedSiblingOffsets
+		Map<String, ModelRigExtractor.SyncedSibling> syncedSiblings
 	) {
 		this.entityId = entityId;
-		this.renderState = renderState;
+		this.entity = entity;
 		this.simulation = simulation;
 		this.renderBaseInv = renderBaseInv;
 		this.bloodProfile = bloodProfile;
@@ -104,7 +110,7 @@ public final class RagdollCorpse {
 		this.baseTintColor = baseTintColor;
 		this.modelParts = modelParts;
 		this.partScales = partScales;
-		this.syncedSiblingOffsets = syncedSiblingOffsets;
+		this.syncedSiblings = syncedSiblings;
 		this.initialHurtFlashSeconds = 0.12f;
 	}
 
@@ -198,54 +204,47 @@ public final class RagdollCorpse {
 		if (this.waterSplashCooldownSeconds > 0.0f) {
 			this.waterSplashCooldownSeconds = Math.max(0.0f, this.waterSplashCooldownSeconds - dt);
 		}
-		if (this.simulation.isInWater()) {
-			this.waterRippleTimer += dt;
-		} else {
-			this.waterRippleTimer = 0.0f;
-		}
-		for (int i = 0; i < this.bloodPools.size(); i++) {
-			this.bloodPools.get(i).step(dt);
-		}
 		return this.simulation.consumeMaxImpactSpeed();
 	}
 
-	public float evaluateWaterSplashStrength(float entrySpeed) {
-		if (this.waterSplashCooldownSeconds > 0.0f || entrySpeed < 1.15f) {
+	public float evaluateWaterSplashStrength(float splashSpeed) {
+		if (splashSpeed < 1.35f || this.waterSplashCooldownSeconds > 0.0f) {
 			return 0.0f;
 		}
-		this.waterSplashCooldownSeconds = 0.22f;
-		return Math.min(1.0f, (entrySpeed - 0.8f) / 7.5f);
+		this.waterSplashCooldownSeconds = 0.28f;
+		return Math.min(1.0f, (splashSpeed - 1.35f) / 7.0f);
 	}
 
 	public boolean shouldEmitWaterRipple() {
-		if (this.waterRippleTimer < 0.24f) {
-			return false;
+		this.waterRippleTimer += 0.016f;
+		if (this.waterRippleTimer >= 0.14f) {
+			this.waterRippleTimer = 0.0f;
+			return true;
 		}
-		this.waterRippleTimer = 0.0f;
-		return true;
+		return false;
 	}
 
-	public float evaluateCoreImpactSoundStrength(float coreImpact) {
-		if (this.soundCooldownSeconds > 0.0f || coreImpact < 1.95f) {
+	public float evaluateCoreImpactSoundStrength(float impactSpeed) {
+		if (impactSpeed < 1.45f || this.soundCooldownSeconds > 0.0f) {
 			return 0.0f;
 		}
-		this.soundCooldownSeconds = 0.15f;
-		return Math.min(1.0f, (coreImpact - 1.6f) / 7.5f);
+		this.soundCooldownSeconds = 0.20f;
+		return Math.min(1.0f, (impactSpeed - 1.45f) / 7.0f);
 	}
 
-	public float evaluateLimbImpactSoundStrength(float limbImpact) {
-		if (this.limbSoundCooldownSeconds > 0.0f || limbImpact < 1.55f) {
+	public float evaluateLimbImpactSoundStrength(float impactSpeed) {
+		if (impactSpeed < 1.65f || this.limbSoundCooldownSeconds > 0.0f) {
 			return 0.0f;
 		}
-		this.limbSoundCooldownSeconds = 0.075f;
-		return Math.min(1.0f, (limbImpact - 1.35f) / 6.5f);
+		this.limbSoundCooldownSeconds = 0.13f;
+		return Math.min(1.0f, (impactSpeed - 1.65f) / 7.5f);
 	}
 
-	public boolean shouldEmitImpactBlood(float maxImpact) {
-		if (!this.bloodProfile.hasBlood() || this.spatterCooldownSeconds > 0.0f || maxImpact < 3.2f) {
+	public boolean shouldEmitImpactBlood(float impactSpeed) {
+		if (!this.bloodProfile.hasBlood() || impactSpeed < 2.2f || this.spatterCooldownSeconds > 0.0f) {
 			return false;
 		}
-		this.spatterCooldownSeconds = 0.18f;
+		this.spatterCooldownSeconds = 0.22f;
 		return true;
 	}
 
@@ -258,11 +257,13 @@ public final class RagdollCorpse {
 			return;
 		}
 
-		// When floating or submerged in water, diffuse subtle crimson clouds instead of flat dry pools
 		if (this.simulation.isInWater()) {
-			if (cfg.bloodMistEnabled && this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds + 2.5f) {
+			for (int i = 0; i < this.bloodPools.size(); i++) {
+				this.bloodPools.get(i).stopFeeding();
+			}
+			if (cfg.bloodMistEnabled && this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds) {
 				this.waterBloodTimer += dt;
-				if (this.waterBloodTimer >= 0.36f) {
+				if (this.waterBloodTimer >= 0.24f) {
 					this.waterBloodTimer = 0.0f;
 					BloodParticleEffects.spawnUnderwaterBloodCloud(level, this.bloodProfile, torso.pos);
 				}
@@ -274,48 +275,42 @@ public final class RagdollCorpse {
 			return;
 		}
 
-		// Find supporting surface directly beneath torso
-		float torsoSpeed = torso.vel.length();
-		if (torsoSpeed < 2.4f || this.simulation.getAgeSeconds() > 0.45f) {
-			Double groundY = findSupportingGroundY(level, torso.pos.x, torso.pos.y, torso.pos.z, torso.boundingRadius + 0.35);
+		if (this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds && this.bloodPools.size() < 4) {
+			Double groundY = findSupportingGroundY(level, torso.pos.x, torso.pos.y, torso.pos.z, 0.55);
 			if (groundY != null) {
-				BloodPool active = getActiveFeedingPool();
-				if (active == null) {
-					if (this.bloodPools.size() < 3 && this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds + 1.5f) {
-						float sizeScale = Math.max(0.55f, Math.min(1.5f, this.renderState.boundingBoxWidth / 0.6f));
-						float maxRad = cfg.bloodPoolMaxRadius * this.bloodProfile.poolScale() * sizeScale;
-						int variant = (this.entityId ^ this.bloodPools.size() * 31) & 3;
+				BloodPool feeding = getActiveFeedingPool();
+				if (feeding == null) {
+					if (this.bloodPools.isEmpty()) {
 						this.bloodPools.add(new BloodPool(
 							torso.pos.x,
 							groundY,
 							torso.pos.z,
-							variant,
+							this.entityId & 3,
 							this.bloodProfile,
-							maxRad,
+							cfg.bloodPoolMaxRadius * this.bloodProfile.poolScale(),
 							cfg.bloodBleedDurationSeconds
 						));
 					}
-				} else if (active.distanceSqXZ(torso.pos.x, torso.pos.z) > 0.42 * 0.42) {
-					// Body slid or was blasted away: leave current pool behind and bleed a secondary one
-					active.stopFeeding();
-					if (this.bloodPools.size() < 3) {
-						float maxRad = cfg.bloodPoolMaxRadius * 0.62f * this.bloodProfile.poolScale();
-						int variant = (this.entityId + this.bloodPools.size()) & 3;
-						this.bloodPools.add(new BloodPool(
-							torso.pos.x,
-							groundY,
-							torso.pos.z,
-							variant,
-							this.bloodProfile,
-							maxRad,
-							cfg.bloodBleedDurationSeconds * 0.55f
-						));
-					}
+				} else if (feeding.distanceSqXZ(torso.pos.x, torso.pos.z) > 0.48 * 0.48) {
+					feeding.stopFeeding();
+					int variant = (this.entityId + this.bloodPools.size() * 3) & 3;
+					this.bloodPools.add(new BloodPool(
+						torso.pos.x,
+						groundY,
+						torso.pos.z,
+						variant,
+						this.bloodProfile,
+						cfg.bloodPoolMaxRadius * 0.65f * this.bloodProfile.poolScale(),
+						cfg.bloodBleedDurationSeconds * 0.55f
+					));
 				}
 			}
 		}
 
-		// Drip small crimson droplets from torso into expanding pool while actively bleeding
+		for (int i = 0; i < this.bloodPools.size(); i++) {
+			this.bloodPools.get(i).step(dt);
+		}
+
 		BloodPool active = getActiveFeedingPool();
 		if (cfg.bloodMistEnabled && active != null && active.isFeeding()) {
 			this.bleedDripTimer += dt;
@@ -334,7 +329,6 @@ public final class RagdollCorpse {
 		if (groundY == null) {
 			return;
 		}
-		// If close to an existing pool, let it expand naturally; otherwise add a small spatter pool
 		for (int i = 0; i < this.bloodPools.size(); i++) {
 			if (this.bloodPools.get(i).distanceSqXZ(hitPoint.x, hitPoint.z) < 0.35 * 0.35) {
 				return;
@@ -355,10 +349,10 @@ public final class RagdollCorpse {
 		));
 	}
 
-	public void submitBloodPools(
+	public void renderBloodPools(
 		ClientLevel level,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector,
+		MultiBufferSource bufferSource,
 		Vec3 cameraPos,
 		RagdollConfig cfg
 	) {
@@ -367,14 +361,14 @@ public final class RagdollCorpse {
 		}
 		float remaining = cfg.corpseLifetimeSeconds - this.simulation.getAgeSeconds();
 		for (int i = 0; i < this.bloodPools.size(); i++) {
-			this.bloodPools.get(i).submitGeometry(level, poseStack, submitNodeCollector, cameraPos, remaining, cfg);
+			this.bloodPools.get(i).render(level, poseStack, bufferSource, cameraPos, remaining, cfg);
 		}
 	}
 
-	public void submitStuckArrows(
+	public void renderStuckArrows(
 		ClientLevel level,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector,
+		MultiBufferSource bufferSource,
 		Vec3 cameraPos,
 		RagdollConfig cfg
 	) {
@@ -383,7 +377,7 @@ public final class RagdollCorpse {
 		}
 		float sinkY = computeSinkY(cfg);
 		for (int i = 0; i < this.stuckArrows.size(); i++) {
-			this.stuckArrows.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, sinkY);
+			this.stuckArrows.get(i).render(level, poseStack, bufferSource, cameraPos, sinkY);
 		}
 	}
 
@@ -430,16 +424,16 @@ public final class RagdollCorpse {
 
 	public Vector3f getCorePosition() {
 		RigidBodyPart root = this.simulation.getRootPart();
-		return root != null ? new Vector3f(root.pos) : new Vector3f((float) this.renderState.x, (float) this.renderState.y, (float) this.renderState.z);
+		return root != null ? new Vector3f(root.pos) : new Vector3f((float) this.entity.getX(), (float) this.entity.getY(), (float) this.entity.getZ());
 	}
 
 	public AABB computeWorldBounds() {
 		List<RigidBodyPart> parts = this.simulation.getParts();
 		if (parts.isEmpty()) {
-			return new AABB(
-				this.renderState.x - 0.5, this.renderState.y, this.renderState.z - 0.5,
-				this.renderState.x + 0.5, this.renderState.y + 1.0, this.renderState.z + 0.5
-			);
+			double x = this.entity.getX();
+			double y = this.entity.getY();
+			double z = this.entity.getZ();
+			return new AABB(x - 0.5, y, z - 0.5, x + 0.5, y + 1.0, z + 0.5);
 		}
 		double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
 		double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
@@ -456,67 +450,104 @@ public final class RagdollCorpse {
 		return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
 	}
 
-	public boolean isVisible(Frustum frustum, Vec3 camPos) {
-		double dx = this.renderState.x - camPos.x;
-		double dy = this.renderState.y - camPos.y;
-		double dz = this.renderState.z - camPos.z;
+	public boolean isVisible(@Nullable Frustum frustum, Vec3 camPos) {
+		Vector3f core = getCorePosition();
+		double dx = core.x - camPos.x;
+		double dy = core.y - camPos.y;
+		double dz = core.z - camPos.z;
 		if (dx * dx + dy * dy + dz * dz > 96.0 * 96.0) {
 			return false;
 		}
-		return frustum.isVisible(computeWorldBounds().inflate(0.35));
+		return frustum == null || frustum.isVisible(computeWorldBounds().inflate(0.35));
 	}
 
-	public LivingEntityRenderState prepareRenderState(ClientLevel level, RagdollConfig config) {
-		float age = this.simulation.getAgeSeconds();
+	public RagdollPoseSnapshot preparePoseSnapshot(RagdollConfig config, Vector3f outOrigin) {
 		float sinkY = computeSinkY(config);
-
-		Vector3f origin = getCorePosition();
-		origin.y -= sinkY;
-
-		this.renderState.x = origin.x;
-		this.renderState.y = origin.y;
-		this.renderState.z = origin.z;
-		this.renderState.deathTime = 0.0f;
-		this.renderState.pose = Pose.STANDING;
-		this.renderState.bedOrientation = null;
-		this.renderState.nameTag = null;
-		this.renderState.leashStates = null;
-		this.renderState.shadowRadius = 0.0f;
-		this.renderState.shadowPieces.clear();
-		this.renderState.passengerOffset = null;
-
-		if (config.disableDeathRedOverlay) {
-			this.renderState.hasRedOverlay = age < this.initialHurtFlashSeconds;
-		}
-
-		BlockPos probePos = BlockPos.containing(origin.x, origin.y + 0.25, origin.z);
-		int blockLight = this.renderState.displayFireAnimation ? 15 : level.getBrightness(LightLayer.BLOCK, probePos);
-		int skyLight = level.getBrightness(LightLayer.SKY, probePos);
-		this.renderState.lightCoords = LightTexture.pack(blockLight, skyLight);
+		outOrigin.set(getCorePosition());
+		outOrigin.y -= sinkY;
 
 		List<RigidBodyPart> parts = this.simulation.getParts();
-		Map<String, RagdollPoseSnapshot.PartTarget> targets = new HashMap<>((parts.size() + this.syncedSiblingOffsets.size()) * 2);
+		Map<String, RagdollPoseSnapshot.PartTarget> targets = new HashMap<>((parts.size() + this.syncedSiblings.size()) * 2);
 		Vector3f tmpPivot = new Vector3f();
 		for (int i = 0; i < parts.size(); i++) {
 			RigidBodyPart p = parts.get(i);
 			p.getPivotWorldPos(tmpPivot);
 			tmpPivot.y -= sinkY;
-			targets.put(p.name, RagdollPoseSnapshot.computeTarget(this.renderBaseInv, tmpPivot, origin, p.rot));
+			targets.put(p.name, RagdollPoseSnapshot.computeTarget(this.renderBaseInv, tmpPivot, outOrigin, p.rot));
 		}
 
-		RigidBodyPart corePart = this.simulation.getRootPart();
-		if (corePart != null && !this.syncedSiblingOffsets.isEmpty()) {
-			Vector3f corePivot = corePart.getPivotWorldPos(new Vector3f());
-			corePivot.y -= sinkY;
+		if (!this.syncedSiblings.isEmpty()) {
 			Vector3f sibPivot = new Vector3f();
-			for (Map.Entry<String, Vector3f> entry : this.syncedSiblingOffsets.entrySet()) {
-				corePart.rot.transform(entry.getValue(), sibPivot).add(corePivot);
-				targets.put(entry.getKey(), RagdollPoseSnapshot.computeTarget(this.renderBaseInv, sibPivot, origin, corePart.rot));
+			for (Map.Entry<String, ModelRigExtractor.SyncedSibling> entry : this.syncedSiblings.entrySet()) {
+				ModelRigExtractor.SyncedSibling binding = entry.getValue();
+				RigidBodyPart owner = findPartByName(binding.ownerPartName());
+				if (owner == null) {
+					owner = this.simulation.getRootPart();
+				}
+				if (owner != null) {
+					Vector3f ownerPivot = owner.getPivotWorldPos(new Vector3f());
+					ownerPivot.y -= sinkY;
+					owner.rot.transform(binding.localOffsetScaled(), sibPivot).add(ownerPivot);
+					targets.put(entry.getKey(), RagdollPoseSnapshot.computeTarget(this.renderBaseInv, sibPivot, outOrigin, owner.rot));
+				}
 			}
 		}
 
-		((LivingEntityRenderStateDuck) this.renderState).kineticRagdoll$setPose(new RagdollPoseSnapshot(targets, sinkY));
-		return this.renderState;
+		return new RagdollPoseSnapshot(targets, sinkY);
+	}
+
+	@SuppressWarnings("unchecked")
+	public void render(
+		ClientLevel level,
+		PoseStack poseStack,
+		MultiBufferSource bufferSource,
+		Vec3 cameraPos,
+		RagdollConfig cfg
+	) {
+		EntityRenderer<? super LivingEntity> rawRenderer = Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(this.entity);
+		if (!(rawRenderer instanceof LivingEntityRenderer<?, ?>)) {
+			return;
+		}
+		LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>> renderer =
+			(LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>>) rawRenderer;
+
+		Vector3f origin = new Vector3f();
+		RagdollPoseSnapshot snapshot = preparePoseSnapshot(cfg, origin);
+
+		BlockPos probePos = BlockPos.containing(origin.x, origin.y + 0.25, origin.z);
+		int blockLight = this.entity.isOnFire() ? 15 : level.getBrightness(LightLayer.BLOCK, probePos);
+		int skyLight = level.getBrightness(LightLayer.SKY, probePos);
+		int packedLight = LightTexture.pack(blockLight, skyLight);
+
+		float age = this.simulation.getAgeSeconds();
+		boolean suppressRed = cfg.disableDeathRedOverlay && age >= this.initialHurtFlashSeconds;
+
+		Pose savedPose = this.entity.getPose();
+		int savedDeathTime = this.entity.deathTime;
+		int savedHurtTime = this.entity.hurtTime;
+
+		if (savedPose == Pose.SLEEPING) {
+			this.entity.setPose(Pose.STANDING);
+		}
+		this.entity.deathTime = 0;
+		if (suppressRed) {
+			this.entity.hurtTime = 0;
+		}
+
+		poseStack.pushPose();
+		poseStack.translate(origin.x - cameraPos.x, origin.y - cameraPos.y, origin.z - cameraPos.z);
+		try (RagdollRenderContext.Scope ignored = RagdollRenderContext.enter(
+			this, snapshot, suppressRed, this.disarmedMainHand, this.disarmedOffHand
+		)) {
+			renderer.render(this.entity, 0.0F, 1.0F, poseStack, bufferSource, packedLight);
+		} finally {
+			poseStack.popPose();
+			if (savedPose == Pose.SLEEPING) {
+				this.entity.setPose(Pose.SLEEPING);
+			}
+			this.entity.deathTime = savedDeathTime;
+			this.entity.hurtTime = savedHurtTime;
+		}
 	}
 
 	public HitResult raycast(Vec3 rayOrigin, Vec3 rayDir, double maxDist) {

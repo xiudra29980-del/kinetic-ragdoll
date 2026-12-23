@@ -1,6 +1,5 @@
 package com.kineticragdoll.client.ragdoll;
 
-import com.kineticragdoll.client.mixin.AgeableMobRendererAccessor;
 import com.kineticragdoll.client.mixin.LivingEntityRendererAccessor;
 import com.kineticragdoll.client.mixin.ModelPartAccessor;
 import com.kineticragdoll.physics.PhysicsConfig;
@@ -17,28 +16,26 @@ import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.geom.ModelPart;
-import net.minecraft.client.renderer.entity.AgeableMobRenderer;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
-import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
-import net.minecraft.client.renderer.rendertype.RenderType;
-import net.minecraft.util.ARGB;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
-import net.minecraft.world.entity.animal.golem.IronGolem;
+import net.minecraft.world.entity.animal.IronGolem;
+import net.minecraft.world.entity.monster.Giant;
 import net.minecraft.world.entity.monster.MagmaCube;
 import net.minecraft.world.entity.monster.Slime;
 import net.minecraft.world.entity.monster.warden.Warden;
-import net.minecraft.world.entity.monster.Giant;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
-import org.jspecify.annotations.Nullable;
 
 /**
- * Inspects any vanilla or modded EntityModel's ModelPart tree on the frame of death,
+ * Inspects any vanilla or modded EntityModel's ModelPart hierarchy on the frame of death,
  * builds a frame-continuous 6-DOF articulated RagdollSimulation, and preserves exact
- * model proportions, baby transforms, and decorative attachments.
+ * model proportions, baby transforms, and decorative attachments in Minecraft 1.21.1.
  */
 public final class ModelRigExtractor {
 	private static final Set<String> RIGID_ATTACHMENT_NAMES = Set.of(
@@ -62,13 +59,16 @@ public final class ModelRigExtractor {
 		GENERIC
 	}
 
+	public record SyncedSibling(String ownerPartName, Vector3f localOffsetScaled) {
+	}
+
 	public record ExtractedRig(
 		RagdollSimulation simulation,
 		Matrix4f renderBaseInv,
 		List<String> partOrder,
 		Map<String, ModelPart> modelPartsByName,
 		Map<String, Float> partScaleByName,
-		Map<String, Vector3f> syncedSiblingOffsets,
+		Map<String, SyncedSibling> syncedSiblings,
 		@Nullable RenderType baseRenderType,
 		int modelTint
 	) {
@@ -120,37 +120,28 @@ public final class ModelRigExtractor {
 	}
 
 	@SuppressWarnings("unchecked")
-	public static <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> ExtractedRig extract(
+	public static <T extends LivingEntity, M extends EntityModel<T>> ExtractedRig extract(
 		T entity,
-		LivingEntityRenderer<T, S, M> renderer,
-		S state,
+		LivingEntityRenderer<T, M> renderer,
 		PhysicsConfig physicsConfig
 	) {
-		M model = resolveModel(renderer, state);
-		model.setupAnim(state);
+		LivingEntityRendererAccessor<T, M> rendererAcc = (LivingEntityRendererAccessor<T, M>) renderer;
+		M model = renderer.getModel();
 
+		poseModelForCurrentFrame(entity, renderer, 1.0F);
+
+		float scale = entity.getScale();
 		// Build M_renderBase (without bodyRot / deathTime / isUpsideDown)
 		PoseStack baseStack = new PoseStack();
-		float g = state.scale;
-		baseStack.scale(g, g, g);
+		baseStack.scale(scale, scale, scale);
 		baseStack.scale(-1.0F, -1.0F, 1.0F);
-		((LivingEntityRendererAccessor<T, S, M>) renderer).kineticRagdoll$invokeScale(state, baseStack);
+		rendererAcc.kineticRagdoll$invokeScale(entity, baseStack, 1.0F);
 		baseStack.translate(0.0F, -1.501F, 0.0F);
 		Matrix4f renderBaseMat = new Matrix4f(baseStack.last().pose());
 		Matrix4f renderBaseInv = new Matrix4f(renderBaseMat).invert();
 
-		// Build M_spawn (exact initial entity facing + upsideDown state)
-		PoseStack spawnStack = new PoseStack();
-		spawnStack.scale(g, g, g);
-		spawnStack.mulPose(Axis.YP.rotationDegrees(180.0F - state.bodyRot));
-		if (state.isUpsideDown) {
-			spawnStack.translate(0.0F, (state.boundingBoxHeight + 0.1F) / Math.max(g, 0.01f), 0.0F);
-			spawnStack.mulPose(Axis.ZP.rotationDegrees(180.0F));
-		}
-		spawnStack.scale(-1.0F, -1.0F, 1.0F);
-		((LivingEntityRendererAccessor<T, S, M>) renderer).kineticRagdoll$invokeScale(state, spawnStack);
-		spawnStack.translate(0.0F, -1.501F, 0.0F);
-		Matrix4f spawnMat = new Matrix4f(spawnStack.last().pose());
+		// Build M_spawn (exact initial entity facing + upsideDown state, death flip zeroed)
+		Matrix4f spawnMat = buildEntityToModelRootMatrix(entity, renderer, 1.0F);
 
 		// Extract total uniform renderer scale for OBB box sizing
 		Vector3f colX = spawnMat.getColumn(0, new Vector3f());
@@ -158,17 +149,75 @@ public final class ModelRigExtractor {
 		Vector3f colZ = spawnMat.getColumn(2, new Vector3f());
 		Vector3f rendererScale = new Vector3f(colX.length(), colY.length(), colZ.length());
 
-		// Collect all visible ModelParts
+		// Collect top-level model sections (handles HierarchicalModel, AgeableListModel, ListModel, custom models)
+		List<ModelRigHelper.TopLevelPart> sections = ModelRigHelper.getTopLevelParts(model, entity.isBaby());
 		Map<String, PartNode> allNodes = new LinkedHashMap<>();
-		collectNodesRecursive(
-			"root",
-			model.root(),
-			null,
-			new Matrix4f(),
-			new Vector3f(1.0f, 1.0f, 1.0f),
-			rendererScale,
-			allNodes
-		);
+		List<ModelRigHelper.TopLevelPart> deferredOverlays = new ArrayList<>();
+
+		for (int i = 0; i < sections.size(); i++) {
+			ModelRigHelper.TopLevelPart sec = sections.get(i);
+			String lower = sec.name().toLowerCase(Locale.ROOT);
+			if (!"root".equals(lower) && ModelRigHelper.overlayParentName(lower) != null) {
+				deferredOverlays.add(sec);
+				continue;
+			}
+			Matrix4f groupMat = new Matrix4f()
+				.scale(sec.groupScale(), sec.groupScale(), sec.groupScale())
+				.translate(sec.groupOffsetBlocks().x, sec.groupOffsetBlocks().y, sec.groupOffsetBlocks().z);
+			Vector3f groupScaleVec = new Vector3f(sec.groupScale(), sec.groupScale(), sec.groupScale());
+			collectNodesRecursive(
+				sec.name(),
+				sec.part(),
+				null,
+				groupMat,
+				groupScaleVec,
+				rendererScale,
+				allNodes
+			);
+		}
+
+		// Sync top-level anatomical overlays (hat -> head, beak -> head, jacket -> body, sleeves/pants -> limbs)
+		Map<String, SyncedSibling> syncedSiblings = new LinkedHashMap<>();
+		for (int i = 0; i < deferredOverlays.size(); i++) {
+			ModelRigHelper.TopLevelPart ov = deferredOverlays.get(i);
+			String ownerName = ModelRigHelper.overlayParentName(ov.name().toLowerCase(Locale.ROOT));
+			PartNode ownerNode = ownerName != null ? allNodes.get(ownerName) : null;
+			if (ownerNode != null && ov.part().visible) {
+				Matrix4f groupMat = new Matrix4f()
+					.scale(ov.groupScale(), ov.groupScale(), ov.groupScale())
+					.translate(ov.groupOffsetBlocks().x, ov.groupOffsetBlocks().y, ov.groupOffsetBlocks().z);
+				Matrix4f localMat = new Matrix4f()
+					.translate(ov.part().x / 16.0f, ov.part().y / 16.0f, ov.part().z / 16.0f)
+					.rotateZYX(ov.part().zRot, ov.part().yRot, ov.part().xRot);
+				Matrix4f ovPivotMat = new Matrix4f(groupMat).mul(localMat);
+
+				if (!ov.part().skipDraw) {
+					Matrix4f ownerInv = new Matrix4f(ownerNode.modelPivotMat).invert();
+					Matrix4f relMat = new Matrix4f(ownerInv).mul(ovPivotMat);
+					Vector3f effScale = new Vector3f(ov.groupScale() * ov.part().xScale, ov.groupScale() * ov.part().yScale, ov.groupScale() * ov.part().zScale)
+						.mul(rendererScale);
+					appendCubesTransformed(ov.part(), relMat, effScale, ownerNode);
+				}
+
+				Matrix4f ownerInv = new Matrix4f(ownerNode.modelPivotMat).invert();
+				Matrix4f relMat = new Matrix4f(ownerInv).mul(ovPivotMat);
+				Vector3f relOffsetScaled = relMat.getTranslation(new Vector3f()).mul(rendererScale);
+				syncedSiblings.put(ov.name(), new SyncedSibling(ownerNode.name, relOffsetScaled));
+			} else if (ov.part().visible) {
+				Matrix4f groupMat = new Matrix4f()
+					.scale(ov.groupScale(), ov.groupScale(), ov.groupScale())
+					.translate(ov.groupOffsetBlocks().x, ov.groupOffsetBlocks().y, ov.groupOffsetBlocks().z);
+				collectNodesRecursive(
+					ov.name(),
+					ov.part(),
+					null,
+					groupMat,
+					new Vector3f(ov.groupScale(), ov.groupScale(), ov.groupScale()),
+					rendererScale,
+					allNodes
+				);
+			}
+		}
 
 		List<PartNode> rigidNodes = new ArrayList<>();
 		for (PartNode node : allNodes.values()) {
@@ -192,14 +241,12 @@ public final class ModelRigExtractor {
 
 		RigArchetype archetype = detectArchetype(entity, allNodes);
 		float weightScale = computeMobMassMultiplier(entity, archetype);
-		Vector3f entityOrigin = new Vector3f((float) state.x, (float) state.y, (float) state.z);
+		Vector3f entityOrigin = new Vector3f((float) entity.getX(), (float) entity.getY(), (float) entity.getZ());
 
-		// Choose root rigid body (CORE torso preferred, else largest volume)
 		PartNode coreNode = chooseCoreNode(rigidNodes);
 
-		// Slime & MagmaCube have facial/slice siblings (right_eye, left_eye, mouth, cube0..7) sharing PartPose.ZERO:
+		// Slime & MagmaCube have facial/slice siblings sharing PartPose.ZERO:
 		// fold all siblings cleanly into the single rigid jelly/magma core so black eye/mouth boxes never detach and jitter.
-		Map<String, Vector3f> syncedSiblingOffsets = new LinkedHashMap<>();
 		if (entity instanceof Slime && rigidNodes.size() > 1 && coreNode != null) {
 			Matrix4f coreInv = new Matrix4f(coreNode.modelPivotMat).invert();
 			Vector3f tmpCorner = new Vector3f();
@@ -209,7 +256,7 @@ public final class ModelRigExtractor {
 				}
 				Matrix4f relMat = new Matrix4f(coreInv).mul(other.modelPivotMat);
 				Vector3f relOffsetScaled = relMat.getTranslation(new Vector3f()).mul(rendererScale);
-				syncedSiblingOffsets.put(other.name, relOffsetScaled);
+				syncedSiblings.put(other.name, new SyncedSibling(coreNode.name, relOffsetScaled));
 
 				float[] xs = {other.minLocal.x, other.maxLocal.x};
 				float[] ys = {other.minLocal.y, other.maxLocal.y};
@@ -226,7 +273,6 @@ public final class ModelRigExtractor {
 					}
 				}
 			}
-			// Expand regular Slime slightly by 1px to account for SlimeOuterLayer translucent gel shell
 			if (!(entity instanceof MagmaCube)) {
 				coreNode.expandBox(
 					coreNode.minLocal.x - 0.0625f * rendererScale.x,
@@ -307,7 +353,6 @@ public final class ModelRigExtractor {
 			sim.addJoint(joint);
 		}
 
-		// Suppress tight cluster self-collision between spider legs & finalize rest overlaps
 		if (archetype == RigArchetype.SPIDER) {
 			List<RigidBodyPart> parts = sim.getParts();
 			for (int i = 0; i < parts.size(); i++) {
@@ -320,43 +365,93 @@ public final class ModelRigExtractor {
 		}
 		sim.finalizeRestPose();
 
-		LivingEntityRendererAccessor<T, S, M> rendererAcc = (LivingEntityRendererAccessor<T, S, M>) renderer;
-		boolean bodyVisible = rendererAcc.kineticRagdoll$invokeIsBodyVisible(state);
-		boolean translucent = !bodyVisible && !state.isInvisibleToPlayer;
-		RenderType baseRenderType = rendererAcc.kineticRagdoll$invokeGetRenderType(state, bodyVisible, translucent, false);
-		int modelTint = ARGB.multiply(translucent ? 654311423 : -1, rendererAcc.kineticRagdoll$invokeGetModelTint(state));
+		boolean bodyVisible = rendererAcc.kineticRagdoll$invokeIsBodyVisible(entity);
+		boolean translucent = !bodyVisible && !entity.isInvisibleTo(net.minecraft.client.Minecraft.getInstance().player);
+		RenderType baseRenderType = rendererAcc.kineticRagdoll$invokeGetRenderType(entity, bodyVisible, translucent, false);
+		int modelTint = translucent ? 654311423 : -1;
 
-		return new ExtractedRig(sim, renderBaseInv, partOrder, modelPartsByName, partScaleByName, syncedSiblingOffsets, baseRenderType, modelTint);
-	}
-
-	public static <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> Matrix4f buildEntityToModelRootMatrix(
-		LivingEntityRenderer<T, S, M> renderer,
-		S state
-	) {
-		PoseStack stack = new PoseStack();
-		if (state.hasPose(Pose.SLEEPING) && state.bedOrientation != null) {
-			float f = state.eyeHeight - 0.1F;
-			stack.translate(-state.bedOrientation.getStepX() * f, 0.0F, -state.bedOrientation.getStepZ() * f);
-		}
-		float g = state.scale;
-		stack.scale(g, g, g);
-		((LivingEntityRendererAccessor<T, S, M>) renderer).kineticRagdoll$invokeSetupRotations(state, stack, state.bodyRot, g);
-		stack.scale(-1.0F, -1.0F, 1.0F);
-		((LivingEntityRendererAccessor<T, S, M>) renderer).kineticRagdoll$invokeScale(state, stack);
-		stack.translate(0.0F, -1.501F, 0.0F);
-		return new Matrix4f(stack.last().pose());
+		return new ExtractedRig(sim, renderBaseInv, partOrder, modelPartsByName, partScaleByName, syncedSiblings, baseRenderType, modelTint);
 	}
 
 	@SuppressWarnings("unchecked")
-	public static <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> M resolveModel(
-		LivingEntityRenderer<T, S, M> renderer,
-		S state
+	public static <T extends LivingEntity, M extends EntityModel<T>> void poseModelForCurrentFrame(
+		T entity,
+		LivingEntityRenderer<T, M> renderer,
+		float partialTick
 	) {
-		if (renderer instanceof AgeableMobRenderer<?, ?, ?> ageable) {
-			AgeableMobRendererAccessor<?, S, M> acc = (AgeableMobRendererAccessor<?, S, M>) ageable;
-			return state.isBaby ? acc.kineticRagdoll$getBabyModel() : acc.kineticRagdoll$getAdultModel();
+		LivingEntityRendererAccessor<T, M> rendererAcc = (LivingEntityRendererAccessor<T, M>) renderer;
+		M model = renderer.getModel();
+		model.attackTime = rendererAcc.kineticRagdoll$invokeGetAttackAnim(entity, partialTick);
+		model.riding = entity.isPassenger();
+		model.young = entity.isBaby();
+
+		float bodyRot = Mth.rotLerp(partialTick, entity.yBodyRotO, entity.yBodyRot);
+		float headRot = Mth.rotLerp(partialTick, entity.yHeadRotO, entity.yHeadRot);
+		float netHeadYaw = headRot - bodyRot;
+		if (entity.isPassenger() && entity.getVehicle() instanceof LivingEntity vehicle) {
+			bodyRot = Mth.rotLerp(partialTick, vehicle.yBodyRotO, vehicle.yBodyRot);
+			netHeadYaw = headRot - bodyRot;
+			float wrapped = Mth.wrapDegrees(netHeadYaw);
+			if (wrapped < -85.0F) {
+				wrapped = -85.0F;
+			}
+			if (wrapped >= 85.0F) {
+				wrapped = 85.0F;
+			}
+			bodyRot = headRot - wrapped;
+			if (wrapped * wrapped > 2500.0F) {
+				bodyRot += wrapped * 0.2F;
+			}
+			netHeadYaw = headRot - bodyRot;
 		}
-		return renderer.getModel();
+		float headPitch = Mth.lerp(partialTick, entity.xRotO, entity.getXRot());
+		if (LivingEntityRenderer.isEntityUpsideDown(entity)) {
+			headPitch *= -1.0F;
+			netHeadYaw *= -1.0F;
+		}
+		netHeadYaw = Mth.wrapDegrees(netHeadYaw);
+
+		float limbSpeed = 0.0F;
+		float limbPos = 0.0F;
+		if (!entity.isPassenger()) {
+			limbSpeed = Math.min(1.0F, entity.walkAnimation.speed(partialTick));
+			limbPos = entity.walkAnimation.position(partialTick);
+			if (entity.isBaby()) {
+				limbPos *= 3.0F;
+			}
+		}
+		float bob = rendererAcc.kineticRagdoll$invokeGetBob(entity, partialTick);
+		model.prepareMobModel(entity, limbPos, limbSpeed, partialTick);
+		model.setupAnim(entity, limbPos, limbSpeed, bob, netHeadYaw, headPitch);
+	}
+
+	@SuppressWarnings("unchecked")
+	public static <T extends LivingEntity, M extends EntityModel<T>> Matrix4f buildEntityToModelRootMatrix(
+		T entity,
+		LivingEntityRenderer<T, M> renderer,
+		float partialTick
+	) {
+		LivingEntityRendererAccessor<T, M> rendererAcc = (LivingEntityRendererAccessor<T, M>) renderer;
+		PoseStack stack = new PoseStack();
+		if (entity.hasPose(Pose.SLEEPING) && entity.getBedOrientation() != null) {
+			float f = entity.getEyeHeight(Pose.STANDING) - 0.1F;
+			stack.translate(-entity.getBedOrientation().getStepX() * f, 0.0F, -entity.getBedOrientation().getStepZ() * f);
+		}
+		float scale = entity.getScale();
+		stack.scale(scale, scale, scale);
+		float bodyRot = Mth.rotLerp(partialTick, entity.yBodyRotO, entity.yBodyRot);
+		float bob = rendererAcc.kineticRagdoll$invokeGetBob(entity, partialTick);
+		int savedDeathTime = entity.deathTime;
+		entity.deathTime = 0;
+		try {
+			rendererAcc.kineticRagdoll$invokeSetupRotations(entity, stack, bob, bodyRot, partialTick, scale);
+		} finally {
+			entity.deathTime = savedDeathTime;
+		}
+		stack.scale(-1.0F, -1.0F, 1.0F);
+		rendererAcc.kineticRagdoll$invokeScale(entity, stack, partialTick);
+		stack.translate(0.0F, -1.501F, 0.0F);
+		return new Matrix4f(stack.last().pose());
 	}
 
 	private static void collectNodesRecursive(
@@ -384,7 +479,6 @@ public final class ModelRigExtractor {
 			&& (parentRigidCandidate.role == RigidBodyPart.PartRole.HEAD || isRigidAttachment(lower));
 
 		if (attachToParent) {
-			// Merge cubes into parentRigidCandidate's local frame
 			Matrix4f relMat = new Matrix4f(parentRigidCandidate.modelPivotMat).invert().mul(thisModelMat);
 			Vector3f effectiveScale = new Vector3f(thisScale).mul(rendererScale);
 			appendCubesTransformed(part, relMat, effectiveScale, parentRigidCandidate);
@@ -508,7 +602,6 @@ public final class ModelRigExtractor {
 			if (!nodes.containsKey("head") && !nodes.containsKey("head_parts")) {
 				return RigArchetype.QUADRUPED;
 			}
-			// Creeper has 4 legs + vertical body, Quadruped usually has larger horizontal body
 			PartNode body = nodes.get("body");
 			if (body != null && body.hasGeometry && (body.maxLocal.y - body.minLocal.y) > (body.maxLocal.z - body.minLocal.z) * 1.4f
 				&& !nodes.containsKey("tail") && !nodes.containsKey("head_parts")) {
@@ -619,7 +712,6 @@ public final class ModelRigExtractor {
 						0.68f, 0.90f
 					);
 				}
-				// Humanoid / Villager legs: fold deeply forward, resist bending backward!
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
 					-1.50f, 0.42f,
@@ -651,7 +743,6 @@ public final class ModelRigExtractor {
 					);
 				}
 				if (lower.equals("arms")) {
-					// Villager crossed arms: compact rigid-feeling chest assembly
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
 						-0.45f, 0.35f, -0.30f, 0.30f, -0.25f, 0.25f,
@@ -674,7 +765,6 @@ public final class ModelRigExtractor {
 		if (x.lengthSquared() > 1e-8f) x.normalize();
 		if (y.lengthSquared() > 1e-8f) y.normalize();
 		if (z.lengthSquared() > 1e-8f) z.normalize();
-		// Re-orthogonalize cleanly
 		z.set(x).cross(y).normalize();
 		y.set(z).cross(x).normalize();
 		Matrix3f rotMat = new Matrix3f(x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z);

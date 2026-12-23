@@ -8,6 +8,7 @@ import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -33,12 +34,18 @@ public class ClientPacketListenerMixin {
 	@Inject(method = "handleSetEntityMotion", at = @At("RETURN"))
 	private void kineticRagdoll$onMotionPacket(ClientboundSetEntityMotionPacket packet, CallbackInfo ci) {
 		if (this.level != null) {
-			RagdollManager.getInstance().recordMotionPacket(packet.getId(), packet.getMovement());
+			RagdollManager.getInstance().recordMotionPacket(
+				packet.getId(),
+				new Vec3(packet.getXa(), packet.getYa(), packet.getZa())
+			);
 		}
 	}
 
 	@Inject(method = "handleExplosion", at = @At("RETURN"))
 	private void kineticRagdoll$onExplosionPacket(ClientboundExplodePacket packet, CallbackInfo ci) {
-		RagdollManager.getInstance().onExplosion(packet.center(), packet.radius());
+		RagdollManager.getInstance().onExplosion(
+			new Vec3(packet.getX(), packet.getY(), packet.getZ()),
+			packet.getPower()
+		);
 	}
 }

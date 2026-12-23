@@ -15,8 +15,7 @@ import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.SubmitNodeCollector;
-import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.sounds.SoundEvent;
@@ -49,7 +48,6 @@ public final class RigidItemProp {
 
 	public final PropKind kind;
 	public final ItemStack sourceStack;
-	public final ItemStackRenderState itemState = new ItemStackRenderState();
 	public final RagdollSimulation simulation;
 	public final RigidBodyPart body;
 	public final BloodProfile bloodProfile;
@@ -85,16 +83,6 @@ public final class RigidItemProp {
 		this.flatOnRest = flatOnRest;
 		this.bloodProfile = bloodProfile;
 		this.maxLifetimeSeconds = maxLifetimeSeconds;
-
-		Minecraft mc = Minecraft.getInstance();
-		mc.getItemModelResolver().updateForTopItem(
-			this.itemState,
-			this.sourceStack,
-			ItemDisplayContext.GROUND,
-			mc.level,
-			null,
-			stack.hashCode() ^ System.identityHashCode(this)
-		);
 
 		this.simulation = new RagdollSimulation(physicsConfig);
 		boolean denseMetal = kind == PropKind.METAL_GIB || kind == PropKind.DISARMED_WEAPON;
@@ -203,14 +191,14 @@ public final class RigidItemProp {
 		this.simulation.applyRadialExplosion(center, radius, strength, seed);
 	}
 
-	public void submit(
+	public void render(
 		ClientLevel level,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector,
+		MultiBufferSource bufferSource,
 		Vec3 cameraPos,
 		RagdollConfig cfg
 	) {
-		if (this.discarded || this.itemState.isEmpty()) {
+		if (this.discarded || this.sourceStack.isEmpty()) {
 			return;
 		}
 		double dx = this.body.pos.x - cameraPos.x;
@@ -227,7 +215,7 @@ public final class RigidItemProp {
 
 		if (cfg.bloodEnabled && cfg.bloodPoolEnabled && !this.gibPools.isEmpty()) {
 			for (int i = 0; i < this.gibPools.size(); i++) {
-				this.gibPools.get(i).submitGeometry(level, poseStack, submitNodeCollector, cameraPos, remaining, cfg);
+				this.gibPools.get(i).render(level, poseStack, bufferSource, cameraPos, remaining, cfg);
 			}
 		}
 
@@ -244,7 +232,16 @@ public final class RigidItemProp {
 			poseStack.mulPose(Axis.XP.rotationDegrees(90.0f));
 		}
 		poseStack.scale(this.visualScale, this.visualScale, this.visualScale);
-		this.itemState.submit(poseStack, submitNodeCollector, light, OverlayTexture.NO_OVERLAY, 0);
+		Minecraft.getInstance().getItemRenderer().renderStatic(
+			this.sourceStack,
+			ItemDisplayContext.GROUND,
+			light,
+			OverlayTexture.NO_OVERLAY,
+			poseStack,
+			bufferSource,
+			level,
+			this.sourceStack.hashCode() ^ System.identityHashCode(this)
+		);
 		poseStack.popPose();
 	}
 

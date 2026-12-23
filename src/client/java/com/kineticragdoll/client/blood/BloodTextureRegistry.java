@@ -5,8 +5,8 @@ import com.mojang.blaze3d.platform.NativeImage;
 import java.util.Random;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
-import net.minecraft.resources.Identifier;
-import net.minecraft.util.ARGB;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.FastColor;
 
 /**
  * Generates Minecraft pixel-art organic blood puddle textures (24x24 NEAREST filtered)
@@ -15,13 +15,13 @@ import net.minecraft.util.ARGB;
 public final class BloodTextureRegistry {
 	private static final int VARIANT_COUNT = 4;
 	private static final int TEX_SIZE = 24;
-	private static final Identifier[] IDS = new Identifier[VARIANT_COUNT];
+	private static final ResourceLocation[] IDS = new ResourceLocation[VARIANT_COUNT];
 	private static boolean initialized;
 
 	private BloodTextureRegistry() {
 	}
 
-	public static Identifier getPoolTexture(int variant) {
+	public static ResourceLocation getPoolTexture(int variant) {
 		ensureInitialized();
 		return IDS[Math.floorMod(variant, VARIANT_COUNT)];
 	}
@@ -33,11 +33,10 @@ public final class BloodTextureRegistry {
 		initialized = true;
 		Minecraft mc = Minecraft.getInstance();
 		for (int v = 0; v < VARIANT_COUNT; v++) {
-			Identifier id = KineticRagdollMod.id("dynamic/blood_pool_" + v);
+			ResourceLocation id = KineticRagdollMod.id("dynamic/blood_pool_" + v);
 			IDS[v] = id;
 			NativeImage img = generatePuddleImage(10_000L + v * 7919L);
-			String label = "kinetic_ragdoll_blood_pool_" + v;
-			DynamicTexture tex = new DynamicTexture(() -> label, img);
+			DynamicTexture tex = new DynamicTexture(img);
 			mc.getTextureManager().register(id, tex);
 		}
 	}
@@ -96,7 +95,7 @@ public final class BloodTextureRegistry {
 				float jitter = (rng.nextFloat() - 0.5f) * 0.14f;
 				float v = field + jitter;
 				if (v < 0.96f) {
-					img.setPixel(px, py, 0);
+					img.setPixelRGBA(px, py, 0);
 					continue;
 				}
 
@@ -106,7 +105,7 @@ public final class BloodTextureRegistry {
 				int c = Math.max(110, Math.min(255, Math.round(lum * 255.0f)));
 				float alpha = v > 1.25f ? 0.93f : 0.76f;
 				int a = Math.round(alpha * 255.0f);
-				img.setPixel(px, py, ARGB.color(a, c, c, c));
+				img.setPixelRGBA(px, py, FastColor.ABGR32.color(a, c, c, c));
 			}
 		}
 

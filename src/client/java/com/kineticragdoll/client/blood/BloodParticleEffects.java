@@ -5,7 +5,7 @@ import com.kineticragdoll.client.mixin.SingleQuadParticleAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.particle.Particle;
-import net.minecraft.client.particle.SingleQuadParticle;
+import net.minecraft.client.particle.TextureSheetParticle;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
@@ -540,8 +540,8 @@ public final class BloodParticleEffects {
 	private static TextureAtlasSprite borrowSprite(Minecraft mc, ParticleOptions option) {
 		Particle particle = ((ParticleEngineAccessor) mc.particleEngine)
 			.kineticRagdoll$invokeMakeParticle(option, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-		if (particle instanceof SingleQuadParticle sqp) {
-			return ((SingleQuadParticleAccessor) sqp).kineticRagdoll$getSprite();
+		if (particle instanceof TextureSheetParticle tsp) {
+			return ((SingleQuadParticleAccessor) tsp).kineticRagdoll$getSprite();
 		}
 		return null;
 	}

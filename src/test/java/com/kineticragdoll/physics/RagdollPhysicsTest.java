@@ -219,7 +219,7 @@ class RagdollPhysicsTest {
 		Vector3f rel = new Vector3f(pivotWorld).sub(entityOrigin);
 		Vector3f recoveredPx = renderBaseInv.transformPosition(rel, new Vector3f()).mul(16.0f);
 		Quaternionf recoveredRot = new Quaternionf(0.0f, 0.0f, 1.0f, 0.0f).mul(rotWorld).normalize();
-		Vector3f euler = recoveredRot.getEulerAnglesZYX(new Vector3f());
+		Vector3f euler = RotationUtils.toEulerZYX(recoveredRot, new Vector3f());
 
 		org.joml.Matrix4f renderedWorld = new org.joml.Matrix4f(renderBase)
 			.translate(recoveredPx.x / 16.0f, recoveredPx.y / 16.0f, recoveredPx.z / 16.0f)
@@ -453,5 +453,36 @@ class RagdollPhysicsTest {
 		}
 		assertTrue(heavyGolem.getRootPart().pos.y < -1.0f,
 			"Dense metallic entity should sink toward riverbed (-2.0), got y=" + heavyGolem.getRootPart().pos.y);
+	}
+
+	@Test
+	void rotationUtilsRoundTripCoversRandomOrientationsAndGimbalLock() {
+		java.util.Random rng = new java.util.Random(42L);
+		Vector3f euler = new Vector3f();
+		Vector3f sample = new Vector3f(0.35f, -0.7f, 0.25f);
+
+		for (int i = 0; i < 100; i++) {
+			float ax = (rng.nextFloat() - 0.5f) * 6.0f;
+			float ay = (rng.nextFloat() - 0.5f) * 6.0f;
+			float az = (rng.nextFloat() - 0.5f) * 6.0f;
+			Quaternionf orig = new Quaternionf().rotationZYX(az, ay, ax).normalize();
+			RotationUtils.toEulerZYX(orig, euler);
+			Quaternionf rebuilt = new Quaternionf().rotationZYX(euler.z, euler.y, euler.x).normalize();
+
+			Vector3f p1 = orig.transform(sample, new Vector3f());
+			Vector3f p2 = rebuilt.transform(sample, new Vector3f());
+			assertEquals(0.0f, p1.distance(p2), 1e-4f, "Euler round-trip mismatch at sample " + i);
+		}
+
+		for (float pitch : new float[]{(float) (Math.PI * 0.5), (float) (-Math.PI * 0.5)}) {
+			for (float roll : new float[]{-1.2f, 0.0f, 0.85f}) {
+				Quaternionf gimbal = new Quaternionf().rotationZYX(0.4f, pitch, roll).normalize();
+				RotationUtils.toEulerZYX(gimbal, euler);
+				Quaternionf rebuilt = new Quaternionf().rotationZYX(euler.z, euler.y, euler.x).normalize();
+				Vector3f p1 = gimbal.transform(sample, new Vector3f());
+				Vector3f p2 = rebuilt.transform(sample, new Vector3f());
+				assertEquals(0.0f, p1.distance(p2), 1e-3f, "Gimbal lock mismatch at pitch=" + pitch);
+			}
+		}
 	}
 }

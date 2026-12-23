@@ -14,15 +14,14 @@ import java.util.Set;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
-import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
-import net.minecraft.world.entity.projectile.arrow.Arrow;
-import net.minecraft.world.entity.projectile.arrow.SpectralArrow;
+import net.minecraft.world.entity.projectile.AbstractArrow;
+import net.minecraft.world.entity.projectile.Arrow;
+import net.minecraft.world.entity.projectile.SpectralArrow;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
@@ -48,7 +47,7 @@ public final class LiveArrowTracker {
 
 	public record BoundLiveArrow(
 		String rigidPartKey,
-		List<String> childPathFromRoot,
+		List<String> pathFromModelSections,
 		Vector3f localPosBlocks,
 		Vector3f localDir,
 		StuckArrowAttachment.ArrowKind kind
@@ -58,16 +57,16 @@ public final class LiveArrowTracker {
 	private static final class CandidatePart {
 		final String key;
 		final String rawLower;
-		final List<String> childPathFromRoot;
+		final List<String> pathFromModelSections;
 		final Matrix4f partToEntity;
 		final Vector3f minBlocks = new Vector3f(Float.POSITIVE_INFINITY);
 		final Vector3f maxBlocks = new Vector3f(Float.NEGATIVE_INFINITY);
 		boolean hasGeometry;
 
-		CandidatePart(String key, String rawLower, List<String> childPathFromRoot, Matrix4f partToEntity) {
+		CandidatePart(String key, String rawLower, List<String> pathFromModelSections, Matrix4f partToEntity) {
 			this.key = key;
 			this.rawLower = rawLower;
-			this.childPathFromRoot = childPathFromRoot;
+			this.pathFromModelSections = pathFromModelSections;
 			this.partToEntity = partToEntity;
 		}
 
@@ -131,25 +130,29 @@ public final class LiveArrowTracker {
 		list.add(new PendingArrowHit(localPos, localDir, kind, now));
 	}
 
-	public <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> void bindAndRenderLiveArrows(
-		int entityId,
-		LivingEntityRenderer<T, S, M> renderer,
+	public <T extends LivingEntity, M extends EntityModel<T>> void bindAndRenderLiveArrows(
+		T entity,
+		LivingEntityRenderer<T, M> renderer,
 		M model,
-		S state,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector
+		MultiBufferSource bufferSource,
+		int packedLight,
+		float partialTick
 	) {
+		int entityId = entity.getId();
+		boolean baby = entity.isBaby();
 		List<PendingArrowHit> pending = this.pendingByEntityId.remove(entityId);
 		if (pending != null && !pending.isEmpty()) {
 			long now = System.currentTimeMillis();
-			Matrix4f modelRootMat = ModelRigExtractor.buildEntityToModelRootMatrix(renderer, state);
+			Matrix4f modelRootMat = ModelRigExtractor.buildEntityToModelRootMatrix(entity, renderer, partialTick);
 			PoseStack searchStack = new PoseStack();
 			searchStack.last().pose().set(modelRootMat);
 
-			List<CandidatePart> candidates = collectCandidates(model.root(), searchStack);
+			List<CandidatePart> candidates = collectCandidates(model, baby, searchStack);
 			List<BoundLiveArrow> boundList = this.boundByEntityId.computeIfAbsent(entityId, k -> new ArrayList<>(4));
 
-			Quaternionf applyBodyRot = new Quaternionf().rotateY((float) Math.toRadians(-state.bodyRot));
+			float bodyRot = Mth.rotLerp(partialTick, entity.yBodyRotO, entity.yBodyRot);
+			Quaternionf applyBodyRot = new Quaternionf().rotateY((float) Math.toRadians(-bodyRot));
 			for (int i = 0; i < pending.size(); i++) {
 				PendingArrowHit p = pending.get(i);
 				if ((now - p.timestampMs) > PENDING_TTL_MS) {
@@ -171,33 +174,32 @@ public final class LiveArrowTracker {
 		if (boundList == null || boundList.isEmpty()) {
 			return;
 		}
-		ModelPart root = model.root();
 		for (int i = 0; i < boundList.size(); i++) {
-			renderBoundArrow(root, boundList.get(i), poseStack, submitNodeCollector, state.lightCoords, state.outlineColor);
+			renderBoundArrow(model, baby, boundList.get(i), poseStack, bufferSource, packedLight);
 		}
 	}
 
-	public <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> void transferToCorpse(
-		LivingEntity entity,
-		LivingEntityRenderer<T, S, M> renderer,
-		S state,
+	public <T extends LivingEntity, M extends EntityModel<T>> void transferToCorpse(
+		T entity,
+		LivingEntityRenderer<T, M> renderer,
 		RagdollCorpse corpse,
 		long now
 	) {
 		int id = entity.getId();
+		boolean baby = entity.isBaby();
 		List<BoundLiveArrow> bound = this.boundByEntityId.remove(id);
 		if (bound != null && !bound.isEmpty()) {
-			M model = ModelRigExtractor.resolveModel(renderer, state);
-			model.setupAnim(state);
-			Matrix4f modelRootMat = ModelRigExtractor.buildEntityToModelRootMatrix(renderer, state);
-			Vector3f origin = new Vector3f((float) state.x, (float) state.y, (float) state.z);
+			M model = renderer.getModel();
+			ModelRigExtractor.poseModelForCurrentFrame(entity, renderer, 1.0F);
+			Matrix4f modelRootMat = ModelRigExtractor.buildEntityToModelRootMatrix(entity, renderer, 1.0F);
+			Vector3f origin = new Vector3f((float) entity.getX(), (float) entity.getY(), (float) entity.getZ());
 			PoseStack transferStack = new PoseStack();
 
 			for (int i = 0; i < bound.size(); i++) {
 				BoundLiveArrow b = bound.get(i);
 				transferStack.pushPose();
 				transferStack.last().pose().set(modelRootMat);
-				ModelPart targetPart = applyPartChain(model.root(), b.childPathFromRoot, transferStack);
+				ModelPart targetPart = applyPartChain(model, baby, b.pathFromModelSections, transferStack);
 				if (targetPart != null) {
 					Matrix4f partToEntity = transferStack.last().pose();
 					Vector3f worldHitPos = partToEntity.transformPosition(b.localPosBlocks, new Vector3f()).add(origin);
@@ -252,10 +254,27 @@ public final class LiveArrowTracker {
 		}
 	}
 
-	private static List<CandidatePart> collectCandidates(ModelPart root, PoseStack stack) {
+	private static List<CandidatePart> collectCandidates(EntityModel<?> model, boolean baby, PoseStack stack) {
 		List<CandidatePart> all = new ArrayList<>();
 		Set<String> seenKeys = new HashSet<>();
-		collectRecursive("root", root, List.of(), null, stack, seenKeys, all);
+		List<ModelRigHelper.TopLevelPart> sections = ModelRigHelper.getTopLevelParts(model, baby);
+
+		for (int i = 0; i < sections.size(); i++) {
+			ModelRigHelper.TopLevelPart sec = sections.get(i);
+			String lower = sec.name().toLowerCase(Locale.ROOT);
+			if (!"root".equals(lower) && ModelRigHelper.overlayParentName(lower) != null) {
+				continue;
+			}
+			stack.pushPose();
+			if (sec.groupScale() != 1.0F) {
+				stack.scale(sec.groupScale(), sec.groupScale(), sec.groupScale());
+			}
+			if (sec.groupOffsetBlocks().lengthSquared() > 1e-8f) {
+				stack.translate(sec.groupOffsetBlocks().x, sec.groupOffsetBlocks().y, sec.groupOffsetBlocks().z);
+			}
+			collectRecursive(sec.name(), sec.part(), List.of(sec.name()), null, stack, seenKeys, all);
+			stack.popPose();
+		}
 
 		List<CandidatePart> geometric = new ArrayList<>(all.size());
 		for (int i = 0; i < all.size(); i++) {
@@ -278,7 +297,7 @@ public final class LiveArrowTracker {
 	private static void collectRecursive(
 		String name,
 		ModelPart part,
-		List<String> pathFromRoot,
+		List<String> pathFromSections,
 		CandidatePart parentRigidCandidate,
 		PoseStack stack,
 		Set<String> seenKeys,
@@ -311,7 +330,7 @@ public final class LiveArrowTracker {
 				? (parentRigidCandidate != null ? parentRigidCandidate.key + "/" + name : name)
 				: name;
 			seenKeys.add(uniqueKey);
-			CandidatePart node = new CandidatePart(uniqueKey, lower, pathFromRoot, partToEntity);
+			CandidatePart node = new CandidatePart(uniqueKey, lower, pathFromSections, partToEntity);
 			if (!part.skipDraw) {
 				appendCubesLocal(part, node);
 			}
@@ -321,8 +340,8 @@ public final class LiveArrowTracker {
 
 		Map<String, ModelPart> children = ((ModelPartAccessor) (Object) part).kineticRagdoll$getChildren();
 		for (Map.Entry<String, ModelPart> entry : children.entrySet()) {
-			List<String> nextPath = new ArrayList<>(pathFromRoot.size() + 1);
-			nextPath.addAll(pathFromRoot);
+			List<String> nextPath = new ArrayList<>(pathFromSections.size() + 1);
+			nextPath.addAll(pathFromSections);
 			nextPath.add(entry.getKey());
 			collectRecursive(entry.getKey(), entry.getValue(), nextPath, targetNode, stack, seenKeys, outCandidates);
 		}
@@ -400,18 +419,42 @@ public final class LiveArrowTracker {
 		if (best == null || bestEmbedded == null || bestDir == null) {
 			return null;
 		}
-		return new BoundLiveArrow(best.key, best.childPathFromRoot, bestEmbedded, bestDir, kind);
+		return new BoundLiveArrow(best.key, best.pathFromModelSections, bestEmbedded, bestDir, kind);
 	}
 
-	private static ModelPart applyPartChain(ModelPart root, List<String> childPathFromRoot, PoseStack stack) {
-		if (!root.visible) {
+	private static ModelPart applyPartChain(
+		EntityModel<?> model,
+		boolean baby,
+		List<String> pathFromSections,
+		PoseStack stack
+	) {
+		if (pathFromSections == null || pathFromSections.isEmpty()) {
 			return null;
 		}
-		ModelPart curr = root;
+		String topName = pathFromSections.get(0);
+		List<ModelRigHelper.TopLevelPart> sections = ModelRigHelper.getTopLevelParts(model, baby);
+		ModelRigHelper.TopLevelPart matched = null;
+		for (int i = 0; i < sections.size(); i++) {
+			ModelRigHelper.TopLevelPart sec = sections.get(i);
+			if (sec.name().equals(topName)) {
+				matched = sec;
+				break;
+			}
+		}
+		if (matched == null || !matched.part().visible) {
+			return null;
+		}
+		if (matched.groupScale() != 1.0F) {
+			stack.scale(matched.groupScale(), matched.groupScale(), matched.groupScale());
+		}
+		if (matched.groupOffsetBlocks().lengthSquared() > 1e-8f) {
+			stack.translate(matched.groupOffsetBlocks().x, matched.groupOffsetBlocks().y, matched.groupOffsetBlocks().z);
+		}
+		ModelPart curr = matched.part();
 		curr.translateAndRotate(stack);
-		for (int i = 0; i < childPathFromRoot.size(); i++) {
+		for (int i = 1; i < pathFromSections.size(); i++) {
 			Map<String, ModelPart> children = ((ModelPartAccessor) (Object) curr).kineticRagdoll$getChildren();
-			curr = children.get(childPathFromRoot.get(i));
+			curr = children.get(pathFromSections.get(i));
 			if (curr == null || !curr.visible) {
 				return null;
 			}
@@ -421,15 +464,15 @@ public final class LiveArrowTracker {
 	}
 
 	private static void renderBoundArrow(
-		ModelPart root,
+		EntityModel<?> model,
+		boolean baby,
 		BoundLiveArrow arrow,
 		PoseStack poseStack,
-		SubmitNodeCollector submitNodeCollector,
-		int light,
-		int outlineColor
+		MultiBufferSource bufferSource,
+		int light
 	) {
 		poseStack.pushPose();
-		ModelPart part = applyPartChain(root, arrow.childPathFromRoot, poseStack);
+		ModelPart part = applyPartChain(model, baby, arrow.pathFromModelSections, poseStack);
 		if (part != null) {
 			poseStack.translate(arrow.localPosBlocks.x, arrow.localPosBlocks.y, arrow.localPosBlocks.z);
 			Quaternionf rot = new Quaternionf().rotationTo(1.0f, 0.0f, 0.0f, arrow.localDir.x, arrow.localDir.y, arrow.localDir.z);
@@ -443,7 +486,7 @@ public final class LiveArrowTracker {
 				}
 			}
 
-			StuckArrowAttachment.submitArrowModel(poseStack, submitNodeCollector, arrow.kind, light, outlineColor);
+			StuckArrowAttachment.renderArrowMesh(poseStack, bufferSource, arrow.kind, light);
 		}
 		poseStack.popPose();
 	}

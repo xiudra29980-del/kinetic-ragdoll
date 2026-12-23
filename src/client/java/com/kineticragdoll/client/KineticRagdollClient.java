@@ -14,6 +14,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
@@ -26,11 +27,10 @@ public class KineticRagdollClient implements ClientModInitializer {
 	public void onInitializeClient() {
 		RagdollConfig.get();
 
-		KeyMapping.Category keyCategory = KeyMapping.Category.register(KineticRagdollMod.id("main"));
 		openMenuKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 			"key.kinetic_ragdoll.open_menu",
 			GLFW.GLFW_KEY_K,
-			keyCategory
+			"key.category.kinetic_ragdoll.main"
 		));
 
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -51,6 +51,19 @@ public class KineticRagdollClient implements ClientModInitializer {
 		);
 		ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) ->
 			RagdollManager.getInstance().clearAll()
+		);
+
+		WorldRenderEvents.BEFORE_ENTITIES.register(context ->
+			RagdollManager.getInstance().stepFrame(context.world())
+		);
+		WorldRenderEvents.AFTER_ENTITIES.register(context ->
+			RagdollManager.getInstance().renderWorld(
+				context.world(),
+				context.matrixStack(),
+				context.consumers(),
+				context.frustum(),
+				context.camera().getPosition()
+			)
 		);
 
 		registerCommands();
