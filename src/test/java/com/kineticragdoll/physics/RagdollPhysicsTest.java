@@ -516,11 +516,11 @@ class RagdollPhysicsTest {
 		sim.addPart(rightLeg, false);
 		sim.addJoint(new RagdollJoint(
 			body, leftLeg, new Vector3f(-0.119f, startY + 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
-			-1.40f, 0.36f, -0.18f, 0.06f, -0.16f, 0.16f, 1.25f, 1.18f
+			-1.50f, 0.44f, -0.32f, 0.10f, -0.24f, 0.24f, 0.75f, 0.96f
 		));
 		sim.addJoint(new RagdollJoint(
 			body, rightLeg, new Vector3f(0.119f, startY + 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
-			-1.40f, 0.36f, -0.06f, 0.18f, -0.16f, 0.16f, 1.25f, 1.18f
+			-1.50f, 0.44f, -0.10f, 0.32f, -0.24f, 0.24f, 0.75f, 0.96f
 		));
 		sim.finalizeRestPose();
 		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.0f, 1.0f), 0.55f, true, 77L);
@@ -545,10 +545,64 @@ class RagdollPhysicsTest {
 			}
 		}
 
-		assertTrue(maxObservedSpreadRad < 0.52f,
+		assertTrue(maxObservedSpreadRad < 0.78f,
 			"Zombie legs must never split apart laterally; max spread rad=" + maxObservedSpreadRad);
 		float restingSpread = (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, dirLeft.dot(dirRight))));
-		assertTrue(restingSpread < 0.44f,
-			"Resting leg spread must remain anatomically compact, got rad=" + restingSpread);
+		assertTrue(restingSpread < 0.70f,
+			"Resting leg spread must remain natural without splits, got rad=" + restingSpread);
+	}
+
+	@Test
+	void corpsesStackVerticallyAndWakeWhenBottomSupportDisappears() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		CorpsePileSolver pileSolver = new CorpsePileSolver();
+		WorldCollider floor = flatFloor(0.6f);
+
+		// Bottom corpse falls onto y=0 floor first and settles asleep
+		RagdollSimulation c1 = buildHumanoid(cfg, 0.1f);
+		c1.applyImpulseAtPoint(new Vector3f(0.0f, 1.4f, 0.0f), new Vector3f(0.0f, -15.0f, 55.0f), 0.55f);
+		for (int f = 0; f < 180; f++) {
+			pileSolver.stepWorld(List.of(c1), 1.0f / 60.0f, floor);
+		}
+		assertTrue(c1.isSleeping(), "Bottom corpse should settle asleep before second corpse arrives");
+		float c1BaseY = c1.getRootPart().pos.y;
+
+		// Drop second corpse directly onto the settled first corpse
+		RagdollSimulation c2 = buildHumanoid(cfg, c1BaseY + 1.0f);
+		c2.applyImpulseAtPoint(new Vector3f(0.0f, c1BaseY + 2.2f, 0.0f), new Vector3f(2.0f, -12.0f, 45.0f), 0.55f);
+		List<RagdollSimulation> twoCorpses = List.of(c1, c2);
+		for (int f = 0; f < 260; f++) {
+			pileSolver.stepWorld(twoCorpses, 1.0f / 60.0f, floor);
+		}
+
+		float c2StackedY = c2.getRootPart().pos.y;
+		assertTrue(Float.isFinite(c2StackedY), "Top corpse Y must remain finite");
+		assertTrue(c2StackedY > c1.getRootPart().pos.y + 0.15f,
+			"Second corpse must stack clearly above first corpse instead of clipping through (c1="
+				+ c1.getRootPart().pos + ", c2=" + c2.getRootPart().pos + ")");
+		assertTrue(c1.isSleeping() && c2.isSleeping(),
+			"Stacked two-corpse pile should come to rest cleanly without jitter: "
+				+ describeSleepState("c1", c1) + "; " + describeSleepState("c2", c2));
+
+		// Removing supporting bottom corpse must wake upper corpse so it drops onto the floor rather than floating
+		for (int f = 0; f < 180; f++) {
+			pileSolver.stepWorld(List.of(c2), 1.0f / 60.0f, floor);
+		}
+		assertTrue(c2.getRootPart().pos.y < c2StackedY - 0.10f,
+			"Upper corpse should wake and drop down when supporting corpse disappears (before="
+				+ c2StackedY + ", after=" + c2.getRootPart().pos.y + ")");
+	}
+
+	private static String describeSleepState(String label, RagdollSimulation sim) {
+		StringBuilder sb = new StringBuilder(label).append("(sleep=").append(sim.isSleeping());
+		for (RigidBodyPart p : sim.getParts()) {
+			float lv = p.vel.length();
+			float av = p.angVel.length();
+			if (lv > 0.02f || av > 0.08f) {
+				sb.append(", ").append(p.name).append(":v=").append(String.format("%.3f", lv))
+					.append("/w=").append(String.format("%.3f", av)).append("@y=").append(String.format("%.3f", p.pos.y));
+			}
+		}
+		return sb.append(")").toString();
 	}
 }

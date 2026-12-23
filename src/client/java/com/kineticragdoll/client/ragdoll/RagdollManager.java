@@ -7,6 +7,7 @@ import com.kineticragdoll.client.blood.BloodProfile;
 import com.kineticragdoll.client.blood.GibProfile;
 import com.kineticragdoll.client.config.RagdollConfig;
 import com.kineticragdoll.client.physics.MinecraftWorldCollider;
+import com.kineticragdoll.physics.CorpsePileSolver;
 import com.kineticragdoll.physics.PhysicsConfig;
 import com.kineticragdoll.physics.RagdollSimulation;
 import com.kineticragdoll.physics.RigidBodyPart;
@@ -104,6 +105,7 @@ public final class RagdollManager {
 	private final List<RigidItemProp> itemProps = new ArrayList<>();
 	private final List<SeveredLimbProp> severedLimbs = new ArrayList<>();
 	private final List<LingeringPool> lingeringPools = new ArrayList<>();
+	private final CorpsePileSolver pileSolver = new CorpsePileSolver();
 
 	private Vec3 lastExplosionCenter;
 	private float lastExplosionRadius;
@@ -127,6 +129,7 @@ public final class RagdollManager {
 		this.itemProps.clear();
 		this.severedLimbs.clear();
 		this.lingeringPools.clear();
+		this.pileSolver.clear();
 		this.lastExplosionCenter = null;
 		this.lastFrameNanoTime = 0L;
 	}
@@ -696,58 +699,67 @@ public final class RagdollManager {
 		MinecraftWorldCollider collider = new MinecraftWorldCollider(level);
 		LocalPlayer player = mc.player;
 
-		Iterator<Map.Entry<Integer, RagdollCorpse>> it = this.corpsesByEntityId.entrySet().iterator();
-		while (it.hasNext()) {
-			RagdollCorpse corpse = it.next().getValue();
-
-			if (cfg.playerPushCorpses && player != null && !player.isSpectator()) {
-				applyPlayerBodyPush(corpse, player);
+		if (!this.corpsesByEntityId.isEmpty()) {
+			List<RagdollCorpse> corpseList = new ArrayList<>(this.corpsesByEntityId.values());
+			List<RagdollSimulation> simList = new ArrayList<>(corpseList.size());
+			for (int i = 0; i < corpseList.size(); i++) {
+				RagdollCorpse corpse = corpseList.get(i);
+				if (cfg.playerPushCorpses && player != null && !player.isSpectator()) {
+					applyPlayerBodyPush(corpse, player);
+				}
+				corpse.prepareConfig(cfg);
+				simList.add(corpse.simulation);
 			}
 
-			float maxImpact = corpse.step(dt, collider, cfg);
-			float coreImpact = corpse.simulation.consumeCoreImpactSpeed();
-			Vector3f limbImpactPos = new Vector3f();
-			float limbImpact = corpse.simulation.consumeLimbImpact(limbImpactPos);
-			Vector3f splashPos = new Vector3f();
-			float waterSplash = corpse.simulation.consumeWaterSplash(splashPos);
-			corpse.updateBleeding(level, dt, cfg);
+			this.pileSolver.stepWorld(simList, dt, collider);
 
-			float splashStrength = corpse.evaluateWaterSplashStrength(waterSplash);
-			if (splashStrength > 0.02f) {
-				BloodParticleEffects.spawnWaterSplash(level, splashPos, waterSplash);
+			for (int i = 0; i < corpseList.size(); i++) {
+				RagdollCorpse corpse = corpseList.get(i);
+				float maxImpact = corpse.tickTimersAndConsumeMaxImpact(dt);
+				float coreImpact = corpse.simulation.consumeCoreImpactSpeed();
+				Vector3f limbImpactPos = new Vector3f();
+				float limbImpact = corpse.simulation.consumeLimbImpact(limbImpactPos);
+				Vector3f splashPos = new Vector3f();
+				float waterSplash = corpse.simulation.consumeWaterSplash(splashPos);
+				corpse.updateBleeding(level, dt, cfg);
+
+				float splashStrength = corpse.evaluateWaterSplashStrength(waterSplash);
+				if (splashStrength > 0.02f) {
+					BloodParticleEffects.spawnWaterSplash(level, splashPos, waterSplash);
+					if (cfg.impactSounds) {
+						SoundEvent splashSound = waterSplash > 5.0f ? SoundEvents.PLAYER_SPLASH_HIGH_SPEED : SoundEvents.GENERIC_SPLASH;
+						float vol = Math.min(0.95f, 0.28f + splashStrength * 0.60f);
+						float pitch = corpse.isMetallic ? 0.72f : Mth.clamp(corpse.basePitch * (0.95f + 0.1f * (1.0f - splashStrength)), 0.65f, 1.30f);
+						level.playLocalSound(splashPos.x, splashPos.y, splashPos.z, splashSound, SoundSource.NEUTRAL, vol, pitch, false);
+					}
+				}
+				if (corpse.simulation.isInWater() && corpse.shouldEmitWaterRipple()) {
+					RigidBodyPart core = corpse.simulation.getRootPart();
+					if (core != null && (core.vel.lengthSquared() > 0.08f || corpse.simulation.getAgeSeconds() < 4.0f)) {
+						BloodParticleEffects.spawnWaterFloatRipples(level, core.pos);
+					}
+				}
+
+				if (cfg.bloodEnabled && cfg.bloodMistEnabled && corpse.shouldEmitImpactBlood(maxImpact)) {
+					BloodParticleEffects.spawnGroundImpactSpatter(
+						level, corpse.bloodProfile, corpse.getCorePosition(), maxImpact, cfg.bloodIntensity
+					);
+				}
+
 				if (cfg.impactSounds) {
-					SoundEvent splashSound = waterSplash > 5.0f ? SoundEvents.PLAYER_SPLASH_HIGH_SPEED : SoundEvents.GENERIC_SPLASH;
-					float vol = Math.min(0.95f, 0.28f + splashStrength * 0.60f);
-					float pitch = corpse.isMetallic ? 0.72f : Mth.clamp(corpse.basePitch * (0.95f + 0.1f * (1.0f - splashStrength)), 0.65f, 1.30f);
-					level.playLocalSound(splashPos.x, splashPos.y, splashPos.z, splashSound, SoundSource.NEUTRAL, vol, pitch, false);
+					float coreStrength = corpse.evaluateCoreImpactSoundStrength(coreImpact);
+					if (coreStrength > 0.05f) {
+						playCoreImpactSound(level, corpse, coreStrength);
+					}
+					float limbStrength = corpse.evaluateLimbImpactSoundStrength(limbImpact);
+					if (limbStrength > 0.05f) {
+						playLimbImpactSound(level, corpse, limbImpactPos, limbStrength);
+					}
 				}
-			}
-			if (corpse.simulation.isInWater() && corpse.shouldEmitWaterRipple()) {
-				RigidBodyPart core = corpse.simulation.getRootPart();
-				if (core != null && (core.vel.lengthSquared() > 0.08f || corpse.simulation.getAgeSeconds() < 4.0f)) {
-					BloodParticleEffects.spawnWaterFloatRipples(level, core.pos);
-				}
-			}
 
-			if (cfg.bloodEnabled && cfg.bloodMistEnabled && corpse.shouldEmitImpactBlood(maxImpact)) {
-				BloodParticleEffects.spawnGroundImpactSpatter(
-					level, corpse.bloodProfile, corpse.getCorePosition(), maxImpact, cfg.bloodIntensity
-				);
-			}
-
-			if (cfg.impactSounds) {
-				float coreStrength = corpse.evaluateCoreImpactSoundStrength(coreImpact);
-				if (coreStrength > 0.05f) {
-					playCoreImpactSound(level, corpse, coreStrength);
+				if (corpse.isExpired(cfg.corpseLifetimeSeconds)) {
+					this.corpsesByEntityId.remove(corpse.entityId);
 				}
-				float limbStrength = corpse.evaluateLimbImpactSoundStrength(limbImpact);
-				if (limbStrength > 0.05f) {
-					playLimbImpactSound(level, corpse, limbImpactPos, limbStrength);
-				}
-			}
-
-			if (corpse.isExpired(cfg.corpseLifetimeSeconds)) {
-				it.remove();
 			}
 		}
 
