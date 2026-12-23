@@ -1,0 +1,44 @@
+package com.kineticragdoll.client.mixin;
+
+import com.kineticragdoll.client.ragdoll.RagdollManager;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
+import net.minecraft.network.protocol.game.ClientboundExplodePacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(ClientPacketListener.class)
+public class ClientPacketListenerMixin {
+	@Shadow
+	private ClientLevel level;
+
+	@Inject(method = "handleDamageEvent", at = @At("RETURN"))
+	private void kineticRagdoll$onDamagePacket(ClientboundDamageEventPacket packet, CallbackInfo ci) {
+		if (this.level == null) {
+			return;
+		}
+		Entity entity = this.level.getEntity(packet.entityId());
+		if (entity instanceof LivingEntity living) {
+			RagdollManager.getInstance().recordDamage(living, packet.getSource(this.level));
+		}
+	}
+
+	@Inject(method = "handleSetEntityMotion", at = @At("RETURN"))
+	private void kineticRagdoll$onMotionPacket(ClientboundSetEntityMotionPacket packet, CallbackInfo ci) {
+		if (this.level != null) {
+			RagdollManager.getInstance().recordMotionPacket(packet.getId(), packet.getMovement());
+		}
+	}
+
+	@Inject(method = "handleExplosion", at = @At("RETURN"))
+	private void kineticRagdoll$onExplosionPacket(ClientboundExplodePacket packet, CallbackInfo ci) {
+		RagdollManager.getInstance().onExplosion(packet.center(), packet.radius());
+	}
+}

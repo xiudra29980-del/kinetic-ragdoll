@@ -1,0 +1,87 @@
+package com.kineticragdoll.client.blood;
+
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.particle.SingleQuadParticle;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.util.Mth;
+
+/**
+ * Ballistic Minecraft-style liquid blood droplet that sprays along impact vectors,
+ * arcs under gravity, and splatters/fades upon hitting floors or walls.
+ */
+public final class BloodDropletParticle extends SingleQuadParticle {
+	private int groundedTicks;
+	private final int maxGroundedTicks;
+
+	public BloodDropletParticle(
+		ClientLevel level,
+		double x,
+		double y,
+		double z,
+		double vx,
+		double vy,
+		double vz,
+		TextureAtlasSprite sprite,
+		float r,
+		float g,
+		float b,
+		float size,
+		int lifetimeTicks
+	) {
+		super(level, x, y, z, sprite);
+		this.xd = vx;
+		this.yd = vy;
+		this.zd = vz;
+		this.setSize(0.02f, 0.02f);
+		this.quadSize = size;
+		this.lifetime = Math.max(6, lifetimeTicks);
+		this.gravity = 0.045f + this.random.nextFloat() * 0.015f;
+		this.friction = 0.96f;
+		this.hasPhysics = true;
+		this.alpha = 0.94f;
+		this.maxGroundedTicks = 4 + this.random.nextInt(4);
+
+		float shade = 0.72f + this.random.nextFloat() * 0.45f;
+		this.setColor(Mth.clamp(r * shade, 0.0f, 1.0f), Mth.clamp(g * shade, 0.0f, 1.0f), Mth.clamp(b * shade, 0.0f, 1.0f));
+	}
+
+	@Override
+	public SingleQuadParticle.Layer getLayer() {
+		return SingleQuadParticle.Layer.TRANSLUCENT;
+	}
+
+	@Override
+	public void tick() {
+		this.xo = this.x;
+		this.yo = this.y;
+		this.zo = this.z;
+
+		if (this.age++ >= this.lifetime) {
+			this.remove();
+			return;
+		}
+
+		this.yd -= this.gravity;
+		double preX = this.xd;
+		double preZ = this.zd;
+		this.move(this.xd, this.yd, this.zd);
+		this.xd *= this.friction;
+		this.yd *= this.friction;
+		this.zd *= this.friction;
+
+		boolean hitWall = (Math.abs(preX) > 0.01 && Math.abs(this.xd) < 1e-4)
+			|| (Math.abs(preZ) > 0.01 && Math.abs(this.zd) < 1e-4);
+
+		if (this.onGround || hitWall) {
+			this.xd *= 0.35f;
+			this.zd *= 0.35f;
+			this.groundedTicks++;
+			this.quadSize *= 1.04f;
+			float t = (float) this.groundedTicks / (float) this.maxGroundedTicks;
+			this.alpha = 0.85f * (1.0f - t);
+			if (this.groundedTicks >= this.maxGroundedTicks) {
+				this.remove();
+			}
+		}
+	}
+}

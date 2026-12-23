@@ -1,0 +1,538 @@
+package com.kineticragdoll.client.ragdoll;
+
+import com.kineticragdoll.client.blood.BloodParticleEffects;
+import com.kineticragdoll.client.blood.BloodPool;
+import com.kineticragdoll.client.blood.BloodProfile;
+import com.kineticragdoll.client.blood.GibProfile;
+import com.kineticragdoll.client.config.RagdollConfig;
+import com.kineticragdoll.client.physics.MinecraftWorldCollider;
+import com.kineticragdoll.physics.RagdollSimulation;
+import com.kineticragdoll.physics.RigidBodyPart;
+import com.kineticragdoll.physics.WorldCollider;
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Live client-side ragdoll corpse owning both its detached RenderState snapshot,
+ * its articulated RagdollSimulation, and any expanding ground blood pools.
+ */
+public final class RagdollCorpse {
+	public final int entityId;
+	public final LivingEntityRenderState renderState;
+	public final RagdollSimulation simulation;
+	public final Matrix4f renderBaseInv;
+	public final BloodProfile bloodProfile;
+	public final GibProfile gibProfile;
+	public final boolean isMetallic;
+	public final boolean isSkeletal;
+	public final boolean isWitherSkeleton;
+	public final boolean isSlime;
+	public final boolean hasArmor;
+	public final float basePitch;
+	public final @Nullable RenderType baseRenderType;
+	public final int baseTintColor;
+	public final Map<String, ModelPart> modelParts;
+	public final Map<String, Float> partScales;
+	public final Map<String, Vector3f> syncedSiblingOffsets;
+
+	private final List<BloodPool> bloodPools = new ArrayList<>(3);
+	private final List<StuckArrowAttachment> stuckArrows = new ArrayList<>(4);
+	private final List<WorldCollider.ColliderBox> probeBoxes = new ArrayList<>(8);
+
+	private float soundCooldownSeconds;
+	private float limbSoundCooldownSeconds;
+	private float spatterCooldownSeconds;
+	private float bleedDripTimer;
+	private float bashAccumulatedDamage;
+	private long lastBashTimeMs;
+	private boolean appliedMotionPacketImpulse;
+	private final float initialHurtFlashSeconds;
+
+	public RagdollCorpse(
+		int entityId,
+		LivingEntityRenderState renderState,
+		RagdollSimulation simulation,
+		Matrix4f renderBaseInv,
+		BloodProfile bloodProfile,
+		GibProfile gibProfile,
+		boolean isMetallic,
+		boolean isSkeletal,
+		boolean isWitherSkeleton,
+		boolean isSlime,
+		boolean hasArmor,
+		float basePitch,
+		@Nullable RenderType baseRenderType,
+		int baseTintColor,
+		Map<String, ModelPart> modelParts,
+		Map<String, Float> partScales,
+		Map<String, Vector3f> syncedSiblingOffsets
+	) {
+		this.entityId = entityId;
+		this.renderState = renderState;
+		this.simulation = simulation;
+		this.renderBaseInv = renderBaseInv;
+		this.bloodProfile = bloodProfile;
+		this.gibProfile = gibProfile;
+		this.isMetallic = isMetallic;
+		this.isSkeletal = isSkeletal;
+		this.isWitherSkeleton = isWitherSkeleton;
+		this.isSlime = isSlime;
+		this.hasArmor = hasArmor;
+		this.basePitch = basePitch;
+		this.baseRenderType = baseRenderType;
+		this.baseTintColor = baseTintColor;
+		this.modelParts = modelParts;
+		this.partScales = partScales;
+		this.syncedSiblingOffsets = syncedSiblingOffsets;
+		this.initialHurtFlashSeconds = 0.12f;
+	}
+
+	public RigidBodyPart findPartByName(String name) {
+		if (name == null) {
+			return null;
+		}
+		List<RigidBodyPart> parts = this.simulation.getParts();
+		for (int i = 0; i < parts.size(); i++) {
+			RigidBodyPart p = parts.get(i);
+			if (p.name.equals(name)) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	public RigidBodyPart findClosestPart(Vector3f worldPos) {
+		List<RigidBodyPart> parts = this.simulation.getParts();
+		RigidBodyPart best = this.simulation.getRootPart();
+		float bestScore = Float.POSITIVE_INFINITY;
+		for (int i = 0; i < parts.size(); i++) {
+			RigidBodyPart p = parts.get(i);
+			float surfaceDist = p.pos.distance(worldPos) - p.boundingRadius;
+			if (surfaceDist < bestScore) {
+				bestScore = surfaceDist;
+				best = p;
+			}
+		}
+		return best;
+	}
+
+	public void addStuckArrow(Vector3f worldHitPos, Vector3f worldFlightDir, StuckArrowAttachment.ArrowKind kind) {
+		RigidBodyPart target = findClosestPart(worldHitPos);
+		if (target != null) {
+			this.stuckArrows.add(new StuckArrowAttachment(target, worldHitPos, worldFlightDir, kind));
+		}
+	}
+
+	public void addStuckArrowToPart(
+		RigidBodyPart target,
+		Vector3f worldHitPos,
+		Vector3f worldFlightDir,
+		StuckArrowAttachment.ArrowKind kind
+	) {
+		if (target != null) {
+			this.stuckArrows.add(new StuckArrowAttachment(target, worldHitPos, worldFlightDir, kind));
+		}
+	}
+
+	public List<StuckArrowAttachment> getStuckArrows() {
+		return this.stuckArrows;
+	}
+
+	public boolean recordBashAndShouldGib(float hitWeight, int hitsRequired) {
+		long now = System.currentTimeMillis();
+		if (now - this.lastBashTimeMs > 12_000L) {
+			this.bashAccumulatedDamage = 0.0f;
+		}
+		this.lastBashTimeMs = now;
+		this.bashAccumulatedDamage += Math.max(0.5f, hitWeight);
+		return this.bashAccumulatedDamage >= Math.max(1, hitsRequired);
+	}
+
+	public List<BloodPool> drainBloodPools() {
+		List<BloodPool> drained = new ArrayList<>(this.bloodPools);
+		this.bloodPools.clear();
+		return drained;
+	}
+
+	public boolean hasAppliedMotionPacketImpulse() {
+		return this.appliedMotionPacketImpulse;
+	}
+
+	public void markAppliedMotionPacketImpulse() {
+		this.appliedMotionPacketImpulse = true;
+	}
+
+	public float step(float dt, WorldCollider collider, RagdollConfig config) {
+		this.simulation.setConfig(config.toPhysicsConfig());
+		this.simulation.step(dt, collider);
+		if (this.soundCooldownSeconds > 0.0f) {
+			this.soundCooldownSeconds = Math.max(0.0f, this.soundCooldownSeconds - dt);
+		}
+		if (this.limbSoundCooldownSeconds > 0.0f) {
+			this.limbSoundCooldownSeconds = Math.max(0.0f, this.limbSoundCooldownSeconds - dt);
+		}
+		if (this.spatterCooldownSeconds > 0.0f) {
+			this.spatterCooldownSeconds = Math.max(0.0f, this.spatterCooldownSeconds - dt);
+		}
+		for (int i = 0; i < this.bloodPools.size(); i++) {
+			this.bloodPools.get(i).step(dt);
+		}
+		return this.simulation.consumeMaxImpactSpeed();
+	}
+
+	public float evaluateCoreImpactSoundStrength(float coreImpact) {
+		if (this.soundCooldownSeconds > 0.0f || coreImpact < 1.95f) {
+			return 0.0f;
+		}
+		this.soundCooldownSeconds = 0.15f;
+		return Math.min(1.0f, (coreImpact - 1.6f) / 7.5f);
+	}
+
+	public float evaluateLimbImpactSoundStrength(float limbImpact) {
+		if (this.limbSoundCooldownSeconds > 0.0f || limbImpact < 1.55f) {
+			return 0.0f;
+		}
+		this.limbSoundCooldownSeconds = 0.075f;
+		return Math.min(1.0f, (limbImpact - 1.35f) / 6.5f);
+	}
+
+	public boolean shouldEmitImpactBlood(float maxImpact) {
+		if (!this.bloodProfile.hasBlood() || this.spatterCooldownSeconds > 0.0f || maxImpact < 3.2f) {
+			return false;
+		}
+		this.spatterCooldownSeconds = 0.18f;
+		return true;
+	}
+
+	public void updateBleeding(ClientLevel level, float dt, RagdollConfig cfg) {
+		if (!cfg.bloodEnabled || !cfg.bloodPoolEnabled || !this.bloodProfile.hasBlood()) {
+			return;
+		}
+		RigidBodyPart torso = this.simulation.getRootPart();
+		if (torso == null) {
+			return;
+		}
+
+		// Find supporting surface directly beneath torso
+		float torsoSpeed = torso.vel.length();
+		if (torsoSpeed < 2.4f || this.simulation.getAgeSeconds() > 0.45f) {
+			Double groundY = findSupportingGroundY(level, torso.pos.x, torso.pos.y, torso.pos.z, torso.boundingRadius + 0.35);
+			if (groundY != null) {
+				BloodPool active = getActiveFeedingPool();
+				if (active == null) {
+					if (this.bloodPools.size() < 3 && this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds + 1.5f) {
+						float sizeScale = Math.max(0.55f, Math.min(1.5f, this.renderState.boundingBoxWidth / 0.6f));
+						float maxRad = cfg.bloodPoolMaxRadius * this.bloodProfile.poolScale() * sizeScale;
+						int variant = (this.entityId ^ this.bloodPools.size() * 31) & 3;
+						this.bloodPools.add(new BloodPool(
+							torso.pos.x,
+							groundY,
+							torso.pos.z,
+							variant,
+							this.bloodProfile,
+							maxRad,
+							cfg.bloodBleedDurationSeconds
+						));
+					}
+				} else if (active.distanceSqXZ(torso.pos.x, torso.pos.z) > 0.42 * 0.42) {
+					// Body slid or was blasted away: leave current pool behind and bleed a secondary one
+					active.stopFeeding();
+					if (this.bloodPools.size() < 3) {
+						float maxRad = cfg.bloodPoolMaxRadius * 0.62f * this.bloodProfile.poolScale();
+						int variant = (this.entityId + this.bloodPools.size()) & 3;
+						this.bloodPools.add(new BloodPool(
+							torso.pos.x,
+							groundY,
+							torso.pos.z,
+							variant,
+							this.bloodProfile,
+							maxRad,
+							cfg.bloodBleedDurationSeconds * 0.55f
+						));
+					}
+				}
+			}
+		}
+
+		// Drip small crimson droplets from torso into expanding pool while actively bleeding
+		BloodPool active = getActiveFeedingPool();
+		if (cfg.bloodMistEnabled && active != null && active.isFeeding()) {
+			this.bleedDripTimer += dt;
+			if (this.bleedDripTimer >= 0.32f) {
+				this.bleedDripTimer = 0.0f;
+				BloodParticleEffects.spawnBleedDrip(level, this.bloodProfile, torso.pos);
+			}
+		}
+	}
+
+	public void addImpactBloodSpatter(ClientLevel level, Vector3f hitPoint, RagdollConfig cfg) {
+		if (!cfg.bloodEnabled || !cfg.bloodPoolEnabled || !this.bloodProfile.hasBlood()) {
+			return;
+		}
+		Double groundY = findSupportingGroundY(level, hitPoint.x, hitPoint.y, hitPoint.z, 1.0);
+		if (groundY == null) {
+			return;
+		}
+		// If close to an existing pool, let it expand naturally; otherwise add a small spatter pool
+		for (int i = 0; i < this.bloodPools.size(); i++) {
+			if (this.bloodPools.get(i).distanceSqXZ(hitPoint.x, hitPoint.z) < 0.35 * 0.35) {
+				return;
+			}
+		}
+		if (this.bloodPools.size() >= 4) {
+			return;
+		}
+		int variant = (this.entityId + this.bloodPools.size() * 7) & 3;
+		this.bloodPools.add(new BloodPool(
+			hitPoint.x,
+			groundY,
+			hitPoint.z,
+			variant,
+			this.bloodProfile,
+			cfg.bloodPoolMaxRadius * 0.55f * this.bloodProfile.poolScale(),
+			1.8f
+		));
+	}
+
+	public void submitBloodPools(
+		ClientLevel level,
+		PoseStack poseStack,
+		SubmitNodeCollector submitNodeCollector,
+		Vec3 cameraPos,
+		RagdollConfig cfg
+	) {
+		if (!cfg.bloodEnabled || !cfg.bloodPoolEnabled || this.bloodPools.isEmpty()) {
+			return;
+		}
+		float remaining = cfg.corpseLifetimeSeconds - this.simulation.getAgeSeconds();
+		for (int i = 0; i < this.bloodPools.size(); i++) {
+			this.bloodPools.get(i).submitGeometry(level, poseStack, submitNodeCollector, cameraPos, remaining, cfg);
+		}
+	}
+
+	public void submitStuckArrows(
+		ClientLevel level,
+		PoseStack poseStack,
+		SubmitNodeCollector submitNodeCollector,
+		Vec3 cameraPos,
+		RagdollConfig cfg
+	) {
+		if (!cfg.stuckArrowsEnabled || this.stuckArrows.isEmpty()) {
+			return;
+		}
+		float sinkY = computeSinkY(cfg);
+		for (int i = 0; i < this.stuckArrows.size(); i++) {
+			this.stuckArrows.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, sinkY);
+		}
+	}
+
+	private float computeSinkY(RagdollConfig config) {
+		float age = this.simulation.getAgeSeconds();
+		float fadeWindow = Math.min(1.6f, config.corpseLifetimeSeconds * 0.2f);
+		float remaining = config.corpseLifetimeSeconds - age;
+		return remaining < fadeWindow ? (1.0f - Math.max(0.0f, remaining / Math.max(fadeWindow, 0.01f))) * 0.65f : 0.0f;
+	}
+
+	private BloodPool getActiveFeedingPool() {
+		for (int i = this.bloodPools.size() - 1; i >= 0; i--) {
+			BloodPool pool = this.bloodPools.get(i);
+			if (pool.isFeeding()) {
+				return pool;
+			}
+		}
+		return null;
+	}
+
+	private Double findSupportingGroundY(ClientLevel level, double x, double y, double z, double maxSearchDown) {
+		MinecraftWorldCollider collider = new MinecraftWorldCollider(level);
+		this.probeBoxes.clear();
+		collider.collectBlockColliders(
+			x - 0.15, y - maxSearchDown, z - 0.15,
+			x + 0.15, y + 0.15, z + 0.15,
+			this.probeBoxes
+		);
+		double bestY = Double.NEGATIVE_INFINITY;
+		for (int i = 0; i < this.probeBoxes.size(); i++) {
+			WorldCollider.ColliderBox box = this.probeBoxes.get(i);
+			if (x >= box.minX() - 0.05 && x <= box.maxX() + 0.05
+				&& z >= box.minZ() - 0.05 && z <= box.maxZ() + 0.05
+				&& box.maxY() <= y + 0.15 && box.maxY() > bestY) {
+				bestY = box.maxY();
+			}
+		}
+		return bestY > Double.NEGATIVE_INFINITY ? bestY : null;
+	}
+
+	public boolean isExpired(float maxLifetimeSeconds) {
+		return this.simulation.getAgeSeconds() >= maxLifetimeSeconds;
+	}
+
+	public Vector3f getCorePosition() {
+		RigidBodyPart root = this.simulation.getRootPart();
+		return root != null ? new Vector3f(root.pos) : new Vector3f((float) this.renderState.x, (float) this.renderState.y, (float) this.renderState.z);
+	}
+
+	public AABB computeWorldBounds() {
+		List<RigidBodyPart> parts = this.simulation.getParts();
+		if (parts.isEmpty()) {
+			return new AABB(
+				this.renderState.x - 0.5, this.renderState.y, this.renderState.z - 0.5,
+				this.renderState.x + 0.5, this.renderState.y + 1.0, this.renderState.z + 0.5
+			);
+		}
+		double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+		double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+		for (int i = 0; i < parts.size(); i++) {
+			RigidBodyPart p = parts.get(i);
+			double r = p.boundingRadius + 0.1;
+			minX = Math.min(minX, p.pos.x - r);
+			minY = Math.min(minY, p.pos.y - r);
+			minZ = Math.min(minZ, p.pos.z - r);
+			maxX = Math.max(maxX, p.pos.x + r);
+			maxY = Math.max(maxY, p.pos.y + r);
+			maxZ = Math.max(maxZ, p.pos.z + r);
+		}
+		return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+	}
+
+	public boolean isVisible(Frustum frustum, Vec3 camPos) {
+		double dx = this.renderState.x - camPos.x;
+		double dy = this.renderState.y - camPos.y;
+		double dz = this.renderState.z - camPos.z;
+		if (dx * dx + dy * dy + dz * dz > 96.0 * 96.0) {
+			return false;
+		}
+		return frustum.isVisible(computeWorldBounds().inflate(0.35));
+	}
+
+	public LivingEntityRenderState prepareRenderState(ClientLevel level, RagdollConfig config) {
+		float age = this.simulation.getAgeSeconds();
+		float sinkY = computeSinkY(config);
+
+		Vector3f origin = getCorePosition();
+		origin.y -= sinkY;
+
+		this.renderState.x = origin.x;
+		this.renderState.y = origin.y;
+		this.renderState.z = origin.z;
+		this.renderState.deathTime = 0.0f;
+		this.renderState.pose = Pose.STANDING;
+		this.renderState.bedOrientation = null;
+		this.renderState.nameTag = null;
+		this.renderState.leashStates = null;
+		this.renderState.shadowRadius = 0.0f;
+		this.renderState.shadowPieces.clear();
+		this.renderState.passengerOffset = null;
+
+		if (config.disableDeathRedOverlay) {
+			this.renderState.hasRedOverlay = age < this.initialHurtFlashSeconds;
+		}
+
+		BlockPos probePos = BlockPos.containing(origin.x, origin.y + 0.25, origin.z);
+		int blockLight = this.renderState.displayFireAnimation ? 15 : level.getBrightness(LightLayer.BLOCK, probePos);
+		int skyLight = level.getBrightness(LightLayer.SKY, probePos);
+		this.renderState.lightCoords = LightTexture.pack(blockLight, skyLight);
+
+		List<RigidBodyPart> parts = this.simulation.getParts();
+		Map<String, RagdollPoseSnapshot.PartTarget> targets = new HashMap<>((parts.size() + this.syncedSiblingOffsets.size()) * 2);
+		Vector3f tmpPivot = new Vector3f();
+		for (int i = 0; i < parts.size(); i++) {
+			RigidBodyPart p = parts.get(i);
+			p.getPivotWorldPos(tmpPivot);
+			tmpPivot.y -= sinkY;
+			targets.put(p.name, RagdollPoseSnapshot.computeTarget(this.renderBaseInv, tmpPivot, origin, p.rot));
+		}
+
+		RigidBodyPart corePart = this.simulation.getRootPart();
+		if (corePart != null && !this.syncedSiblingOffsets.isEmpty()) {
+			Vector3f corePivot = corePart.getPivotWorldPos(new Vector3f());
+			corePivot.y -= sinkY;
+			Vector3f sibPivot = new Vector3f();
+			for (Map.Entry<String, Vector3f> entry : this.syncedSiblingOffsets.entrySet()) {
+				corePart.rot.transform(entry.getValue(), sibPivot).add(corePivot);
+				targets.put(entry.getKey(), RagdollPoseSnapshot.computeTarget(this.renderBaseInv, sibPivot, origin, corePart.rot));
+			}
+		}
+
+		((LivingEntityRenderStateDuck) this.renderState).kineticRagdoll$setPose(new RagdollPoseSnapshot(targets, sinkY));
+		return this.renderState;
+	}
+
+	public HitResult raycast(Vec3 rayOrigin, Vec3 rayDir, double maxDist) {
+		Vector3f orig = new Vector3f((float) rayOrigin.x, (float) rayOrigin.y, (float) rayOrigin.z);
+		Vector3f dir = new Vector3f((float) rayDir.x, (float) rayDir.y, (float) rayDir.z).normalize();
+
+		double bestT = maxDist;
+		RigidBodyPart bestPart = null;
+		Vector3f bestPoint = null;
+
+		List<RigidBodyPart> parts = this.simulation.getParts();
+		for (int i = 0; i < parts.size(); i++) {
+			RigidBodyPart p = parts.get(i);
+			Vector3f localOrig = p.rot.transformInverse(new Vector3f(orig).sub(p.pos));
+			Vector3f localDir = p.rot.transformInverse(new Vector3f(dir));
+
+			float tHit = intersectRayAabb(localOrig, localDir, p.halfExtents);
+			if (tHit >= 0.0f && tHit < bestT) {
+				bestT = tHit;
+				bestPart = p;
+				bestPoint = new Vector3f(orig).fma(tHit, dir);
+			}
+		}
+
+		return bestPart != null ? new HitResult(bestT, bestPart, bestPoint) : null;
+	}
+
+	private static float intersectRayAabb(Vector3f o, Vector3f d, Vector3f half) {
+		float tMin = 0.0f;
+		float tMax = 1e6f;
+
+		for (int axis = 0; axis < 3; axis++) {
+			float oa = axis == 0 ? o.x : (axis == 1 ? o.y : o.z);
+			float da = axis == 0 ? d.x : (axis == 1 ? d.y : d.z);
+			float h = (axis == 0 ? half.x : (axis == 1 ? half.y : half.z)) + 0.06f;
+
+			if (Math.abs(da) < 1e-6f) {
+				if (oa < -h || oa > h) {
+					return -1.0f;
+				}
+			} else {
+				float invD = 1.0f / da;
+				float t1 = (-h - oa) * invD;
+				float t2 = (h - oa) * invD;
+				if (t1 > t2) {
+					float tmp = t1;
+					t1 = t2;
+					t2 = tmp;
+				}
+				tMin = Math.max(tMin, t1);
+				tMax = Math.min(tMax, t2);
+				if (tMin > tMax) {
+					return -1.0f;
+				}
+			}
+		}
+		return tMin;
+	}
+
+	public record HitResult(double distance, RigidBodyPart part, Vector3f hitPoint) {
+	}
+}

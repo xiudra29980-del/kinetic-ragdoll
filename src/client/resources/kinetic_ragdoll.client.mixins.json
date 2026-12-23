@@ -1,0 +1,26 @@
+{
+	"required": true,
+	"package": "com.kineticragdoll.client.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"client": [
+		"AgeableMobRendererAccessor",
+		"ClientPacketListenerMixin",
+		"EntityRenderDispatcherMixin",
+		"LevelRendererMixin",
+		"LivingEntityClientMixin",
+		"LivingEntityRenderStateMixin",
+		"LivingEntityRendererAccessor",
+		"LivingEntityRendererMixin",
+		"MinecraftClientMixin",
+		"ModelFeatureRendererMixin",
+		"ModelPartAccessor",
+		"ParticleEngineAccessor",
+		"SingleQuadParticleAccessor"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
+}

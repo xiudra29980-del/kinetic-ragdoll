@@ -1,0 +1,1182 @@
+package com.kineticragdoll.client.ragdoll;
+
+import com.kineticragdoll.KineticRagdollMod;
+import com.kineticragdoll.client.blood.BloodParticleEffects;
+import com.kineticragdoll.client.blood.BloodPool;
+import com.kineticragdoll.client.blood.BloodProfile;
+import com.kineticragdoll.client.blood.GibProfile;
+import com.kineticragdoll.client.config.RagdollConfig;
+import com.kineticragdoll.client.physics.MinecraftWorldCollider;
+import com.kineticragdoll.physics.PhysicsConfig;
+import com.kineticragdoll.physics.RagdollSimulation;
+import com.kineticragdoll.physics.RigidBodyPart;
+import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
+import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.entity.state.ArmedEntityRenderState;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.golem.IronGolem;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.monster.Slime;
+import net.minecraft.world.entity.monster.skeleton.AbstractSkeleton;
+import net.minecraft.world.entity.monster.skeleton.WitherSkeleton;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix3f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+
+/**
+ * Coordinates client-side ragdoll spawning, hit-impulse & arrow capture, frame-rate physics
+ * stepping, weapon disarming, Half-Life 1 style gibbing, and render state emission.
+ */
+public final class RagdollManager {
+	private static final RagdollManager INSTANCE = new RagdollManager();
+
+	private static final int MAX_ITEM_PROPS = 72;
+	private static final int MAX_SEVERED_LIMBS = 48;
+	private static final long COMBAT_BLOOD_COOLDOWN_MS = 140L;
+
+	private static final class HitRecord {
+		Vec3 sourcePos;
+		Vec3 hitPoint;
+		Vec3 impactDir;
+		Vec3 lastMotionPerTick;
+		float hitHeightRatio = 0.55f;
+		boolean isExplosion;
+		long timestampMs;
+	}
+
+	private static final class LingeringPool {
+		final BloodPool pool;
+		float remainingSeconds;
+
+		LingeringPool(BloodPool pool, float remainingSeconds) {
+			this.pool = pool;
+			this.remainingSeconds = remainingSeconds;
+		}
+	}
+
+	private final Map<Integer, HitRecord> recentHits = new HashMap<>();
+	private final LiveArrowTracker liveArrowTracker = new LiveArrowTracker();
+	private final Map<Integer, Long> lastCombatBloodMs = new HashMap<>();
+	private final Map<Integer, RagdollCorpse> corpsesByEntityId = new HashMap<>();
+	private final Deque<Integer> spawnOrder = new ArrayDeque<>();
+	private final Map<Integer, Long> handledDeathEntities = new HashMap<>();
+	private final List<RigidItemProp> itemProps = new ArrayList<>();
+	private final List<SeveredLimbProp> severedLimbs = new ArrayList<>();
+	private final List<LingeringPool> lingeringPools = new ArrayList<>();
+
+	private Vec3 lastExplosionCenter;
+	private float lastExplosionRadius;
+	private long lastExplosionTimestampMs;
+	private long lastFrameNanoTime;
+
+	private RagdollManager() {
+	}
+
+	public static RagdollManager getInstance() {
+		return INSTANCE;
+	}
+
+	public void clearAll() {
+		this.recentHits.clear();
+		this.liveArrowTracker.clearAll();
+		this.lastCombatBloodMs.clear();
+		this.corpsesByEntityId.clear();
+		this.spawnOrder.clear();
+		this.handledDeathEntities.clear();
+		this.itemProps.clear();
+		this.severedLimbs.clear();
+		this.lingeringPools.clear();
+		this.lastExplosionCenter = null;
+		this.lastFrameNanoTime = 0L;
+	}
+
+	public int getActiveCount() {
+		return this.corpsesByEntityId.size();
+	}
+
+	public boolean hasRagdoll(int entityId) {
+		return this.corpsesByEntityId.containsKey(entityId);
+	}
+
+	public boolean wasDeathHandled(int entityId) {
+		if (this.corpsesByEntityId.containsKey(entityId)) {
+			return true;
+		}
+		Long ts = this.handledDeathEntities.get(entityId);
+		return ts != null && (System.currentTimeMillis() - ts) < 60_000L;
+	}
+
+	public boolean shouldSuppressVanillaRender(LivingEntity entity) {
+		RagdollConfig cfg = RagdollConfig.get();
+		if (!cfg.enabled || entity == null) {
+			return false;
+		}
+		int id = entity.getId();
+		if (this.corpsesByEntityId.containsKey(id)) {
+			return true;
+		}
+		if (entity instanceof Player && entity.isAlive() && entity.deathTime == 0 && !entity.isDeadOrDying()) {
+			this.handledDeathEntities.remove(id);
+			return false;
+		}
+		if (wasDeathHandled(id)) {
+			return true;
+		}
+		if ((entity.deathTime > 0 || entity.isDeadOrDying()) && shouldRagdoll(entity) && entity.level().isClientSide()) {
+			onEntityDeath(entity);
+			return this.corpsesByEntityId.containsKey(id) || wasDeathHandled(id);
+		}
+		return false;
+	}
+
+	public boolean hasArrowsForEntity(int entityId) {
+		return this.liveArrowTracker.hasArrows(entityId);
+	}
+
+	public <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> void bindAndRenderLiveArrows(
+		int entityId,
+		LivingEntityRenderer<T, S, M> renderer,
+		M model,
+		S state,
+		PoseStack poseStack,
+		SubmitNodeCollector submitNodeCollector
+	) {
+		this.liveArrowTracker.bindAndRenderLiveArrows(entityId, renderer, model, state, poseStack, submitNodeCollector);
+	}
+
+	public boolean shouldRagdoll(LivingEntity entity) {
+		RagdollConfig cfg = RagdollConfig.get();
+		if (!cfg.enabled || entity == null || entity.isRemoved()) {
+			return false;
+		}
+		if (entity instanceof ArmorStand || entity instanceof EnderDragon) {
+			return false;
+		}
+		if (entity instanceof Player && !cfg.ragdollPlayers) {
+			return false;
+		}
+		return true;
+	}
+
+	public void recordDamage(LivingEntity victim, DamageSource source) {
+		if (!shouldRagdoll(victim)) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		HitRecord rec = this.recentHits.computeIfAbsent(victim.getId(), k -> new HitRecord());
+		rec.timestampMs = now;
+		rec.isExplosion = source.is(DamageTypeTags.IS_EXPLOSION);
+
+		Vec3 victimCenter = victim.position().add(0.0, victim.getBbHeight() * 0.5, 0.0);
+		Vec3 sourcePos = source.getSourcePosition();
+		rec.sourcePos = sourcePos;
+
+		Entity direct = source.getDirectEntity();
+		Entity attacker = source.getEntity();
+
+		if (rec.isExplosion && sourcePos != null) {
+			rec.impactDir = victimCenter.subtract(sourcePos).normalize();
+			rec.hitPoint = victimCenter;
+			rec.hitHeightRatio = 0.5f;
+		} else if (direct != null && !(direct instanceof LivingEntity)) {
+			Vec3 vel = direct.getDeltaMovement();
+			rec.impactDir = vel.lengthSqr() > 1e-4
+				? vel.normalize()
+				: (victimCenter.distanceToSqr(direct.position()) > 1e-4
+					? victimCenter.subtract(direct.position()).normalize()
+					: (attacker != null && victimCenter.distanceToSqr(attacker.position()) > 1e-4
+						? victimCenter.subtract(attacker.position()).normalize()
+						: new Vec3(0.0, 0.2, 0.0)));
+			rec.hitPoint = clampPointToEntityBox(victim, direct.position());
+			double relY = (rec.hitPoint.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
+			rec.hitHeightRatio = (float) Mth.clamp(relY, 0.05, 0.98);
+		} else {
+			LivingEntity meleeAttacker = direct instanceof LivingEntity le ? le : (attacker instanceof LivingEntity le2 ? le2 : null);
+			if (meleeAttacker != null) {
+				Vec3 eye = meleeAttacker.getEyePosition();
+				Vec3 look = meleeAttacker.getLookAngle();
+				Optional<Vec3> boxHit = victim.getBoundingBox().inflate(0.15).clip(eye, eye.add(look.scale(7.0)));
+				if (boxHit.isPresent()) {
+					rec.hitPoint = boxHit.get();
+					double relY = (rec.hitPoint.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
+					rec.hitHeightRatio = (float) Mth.clamp(relY, 0.05, 0.98);
+				} else {
+					rec.hitPoint = victimCenter.add(0.0, victim.getBbHeight() * 0.15, 0.0);
+					rec.hitHeightRatio = 0.62f;
+				}
+				rec.impactDir = victimCenter.subtract(meleeAttacker.position()).normalize();
+			} else if (sourcePos != null) {
+				rec.impactDir = victimCenter.subtract(sourcePos).normalize();
+				rec.hitPoint = victimCenter;
+				rec.hitHeightRatio = 0.55f;
+			}
+		}
+
+		RagdollConfig cfg = RagdollConfig.get();
+
+		// Record stuck arrow hit coordinates in victim-local horizontal frame so arrows stick live and persist onto death rig.
+		// ThrownTrident extends AbstractArrow in 1.21.11, so explicitly exclude tridents from leaving stuck arrows.
+		if (cfg.stuckArrowsEnabled && !(victim instanceof Player)
+			&& direct instanceof AbstractArrow arrow && !(direct instanceof ThrownTrident)) {
+			Vec3 hitWorld = rec.hitPoint != null ? rec.hitPoint : victimCenter;
+			Vec3 dirWorld = rec.impactDir != null ? rec.impactDir : new Vec3(0.0, -0.2, 1.0);
+			this.liveArrowTracker.recordHit(victim, arrow, hitWorld, dirWorld, now);
+		}
+
+		// Spawn live combat blood mist & droplets for kinetic impacts while victim stays alive
+		if (cfg.bloodEnabled && cfg.combatBloodEnabled && cfg.bloodMistEnabled
+			&& victim.isAlive() && victim.getHealth() > 0.0f && !victim.isDeadOrDying()
+			&& isKineticBloodDamage(source) && victim.level() instanceof ClientLevel level) {
+			Long lastSpray = this.lastCombatBloodMs.get(victim.getId());
+			if (lastSpray == null || (now - lastSpray) >= COMBAT_BLOOD_COOLDOWN_MS) {
+				BloodProfile profile = BloodProfile.forEntity(victim, cfg.realisticMobBloodColors);
+				if (profile.hasBlood()) {
+					this.lastCombatBloodMs.put(victim.getId(), now);
+					Vec3 hp = rec.hitPoint != null ? rec.hitPoint : victimCenter;
+					Vec3 idir = rec.impactDir != null ? rec.impactDir : new Vec3(0.0, 0.25, 0.0);
+					BloodParticleEffects.spawnCombatSpray(
+						level,
+						profile,
+						new Vector3f((float) hp.x, (float) hp.y, (float) hp.z),
+						new Vector3f((float) idir.x, (float) idir.y, (float) idir.z),
+						cfg.bloodIntensity
+					);
+				}
+			}
+		}
+	}
+
+	private static boolean isKineticBloodDamage(DamageSource source) {
+		if (source.is(DamageTypeTags.IS_FIRE)
+			|| source.is(DamageTypeTags.IS_DROWNING)
+			|| source.is(DamageTypeTags.IS_FREEZING)
+			|| source.is(DamageTypeTags.NO_IMPACT)
+			|| source.is(DamageTypeTags.BURN_FROM_STEPPING)) {
+			return false;
+		}
+		return source.getDirectEntity() != null || source.getEntity() != null || source.is(DamageTypeTags.IS_FALL);
+	}
+
+	private static Vec3 clampPointToEntityBox(LivingEntity victim, Vec3 pt) {
+		AABB box = victim.getBoundingBox();
+		return new Vec3(
+			Mth.clamp(pt.x, box.minX, box.maxX),
+			Mth.clamp(pt.y, box.minY, box.maxY),
+			Mth.clamp(pt.z, box.minZ, box.maxZ)
+		);
+	}
+
+	public void recordMotionPacket(int entityId, Vec3 motionPerTick) {
+		long now = System.currentTimeMillis();
+		HitRecord rec = this.recentHits.computeIfAbsent(entityId, k -> new HitRecord());
+		rec.lastMotionPerTick = motionPerTick;
+		rec.timestampMs = now;
+
+		RagdollCorpse corpse = this.corpsesByEntityId.get(entityId);
+		if (corpse != null && !corpse.hasAppliedMotionPacketImpulse() && corpse.simulation.getAgeSeconds() < 0.12f) {
+			corpse.markAppliedMotionPacketImpulse();
+			RagdollConfig cfg = RagdollConfig.get();
+			Vector3f packetVel = new Vector3f(
+				(float) motionPerTick.x * 20.0f,
+				(float) motionPerTick.y * 20.0f,
+				(float) motionPerTick.z * 20.0f
+			);
+			RigidBodyPart root = corpse.simulation.getRootPart();
+			Vector3f currentVel = root != null ? new Vector3f(root.vel) : new Vector3f();
+			Vector3f deltaVel = packetVel.sub(currentVel).mul(cfg.deathImpulseMultiplier);
+			if (deltaVel.lengthSquared() > 0.2f) {
+				Vector3f imp = deltaVel.mul(corpse.simulation.getTotalMass());
+				Vector3f hitPt = rec.hitPoint != null
+					? new Vector3f((float) rec.hitPoint.x, (float) rec.hitPoint.y, (float) rec.hitPoint.z)
+					: corpse.getCorePosition().add(0.0f, 0.2f, 0.0f);
+				corpse.simulation.applyImpulseAtPoint(hitPt, imp, 0.65f);
+			}
+		}
+	}
+
+	public void onExplosion(Vec3 center, float radius) {
+		RagdollConfig cfg = RagdollConfig.get();
+		if (!cfg.enabled) {
+			return;
+		}
+		this.lastExplosionCenter = center;
+		this.lastExplosionRadius = radius;
+		this.lastExplosionTimestampMs = System.currentTimeMillis();
+
+		if (!cfg.corpseExplosionInteraction) {
+			return;
+		}
+		Vector3f c = new Vector3f((float) center.x, (float) center.y, (float) center.z);
+		float effectiveRadius = Math.max(3.5f, radius * 2.4f);
+		float strength = Math.max(10.0f, radius * 4.5f) * cfg.deathImpulseMultiplier;
+
+		for (int i = 0; i < this.itemProps.size(); i++) {
+			this.itemProps.get(i).applyExplosion(c, effectiveRadius, strength * 0.7f, center.hashCode() ^ i);
+		}
+		for (int i = 0; i < this.severedLimbs.size(); i++) {
+			this.severedLimbs.get(i).applyExplosion(c, effectiveRadius, strength * 0.85f, center.hashCode() ^ (i * 17));
+		}
+
+		ClientLevel level = Minecraft.getInstance().level;
+		float gibMaxDist = computeEffectiveGibExplosionDist(cfg.gibExplosionMaxDist, radius);
+		List<RagdollCorpse> toGib = null;
+
+		for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
+			corpse.simulation.applyRadialExplosion(c, effectiveRadius, strength, center.hashCode() ^ corpse.entityId);
+			if (cfg.gibEnabled && level != null) {
+				float dist = corpse.getCorePosition().distance(c);
+				if (shouldExplosionGib(dist, gibMaxDist, level.random)) {
+					if (toGib == null) {
+						toGib = new ArrayList<>();
+					}
+					toGib.add(corpse);
+				}
+			}
+		}
+
+		if (toGib != null && level != null) {
+			for (int i = 0; i < toGib.size(); i++) {
+				RagdollCorpse victim = toGib.get(i);
+				this.corpsesByEntityId.remove(victim.entityId);
+				Vector3f outDir = victim.getCorePosition().sub(c);
+				gibCorpse(level, victim, c, outDir, cfg, true);
+			}
+		}
+	}
+
+	private static float computeEffectiveGibExplosionDist(float baseMaxDist, float radius) {
+		float scale = Math.max(0.8f, radius / 3.0f);
+		return Mth.clamp(baseMaxDist * scale, 1.5f, baseMaxDist * 1.45f);
+	}
+
+	private static boolean shouldExplosionGib(float dist, float maxDist, RandomSource rng) {
+		if (dist > maxDist) {
+			return false;
+		}
+		if (dist <= 1.8f) {
+			return rng.nextFloat() < 0.90f;
+		}
+		float t = (dist - 1.8f) / Math.max(0.25f, maxDist - 1.8f);
+		float prob = 0.85f * (1.0f - t) * (1.0f - t);
+		return rng.nextFloat() < prob;
+	}
+
+	@SuppressWarnings("unchecked")
+	public void onEntityDeath(LivingEntity entity) {
+		if (!shouldRagdoll(entity)) {
+			return;
+		}
+		if (this.corpsesByEntityId.containsKey(entity.getId()) || wasDeathHandled(entity.getId())) {
+			return;
+		}
+
+		Minecraft mc = Minecraft.getInstance();
+		EntityRenderDispatcher dispatcher = mc.getEntityRenderDispatcher();
+		EntityRenderer<? super LivingEntity, ?> rawRenderer = dispatcher.getRenderer(entity);
+		if (!(rawRenderer instanceof LivingEntityRenderer<?, ?, ?>)) {
+			return;
+		}
+
+		try {
+			LivingEntityRenderer<LivingEntity, LivingEntityRenderState, ?> renderer =
+				(LivingEntityRenderer<LivingEntity, LivingEntityRenderState, ?>) rawRenderer;
+			EntityRenderState extracted = dispatcher.extractEntity(entity, 1.0F);
+			if (!(extracted instanceof LivingEntityRenderState state)) {
+				return;
+			}
+			// Reset vanilla death tilt so initial extract matches standing pose at exact moment of death
+			state.deathTime = 0.0f;
+
+			RagdollConfig cfg = RagdollConfig.get();
+			PhysicsConfig physCfg = cfg.toPhysicsConfig();
+			ModelRigExtractor.ExtractedRig rig = ModelRigExtractor.extract(entity, renderer, state, physCfg);
+			// Prevent LivingEntityRenderer bed-offset translation after extraction
+			state.pose = net.minecraft.world.entity.Pose.STANDING;
+			state.bedOrientation = null;
+			RagdollSimulation sim = rig.simulation();
+
+			// Base entity momentum
+			Vec3 motion = entity.getDeltaMovement();
+			Vec3 stepVel = new Vec3(entity.getX() - entity.xOld, entity.getY() - entity.yOld, entity.getZ() - entity.zOld);
+			Vec3 baseVel = motion.lengthSqr() > stepVel.lengthSqr() ? motion : stepVel;
+
+			long now = System.currentTimeMillis();
+			HitRecord rec = this.recentHits.get(entity.getId());
+			boolean recent = rec != null && (now - rec.timestampMs) < 900L;
+			if (recent && rec.lastMotionPerTick != null && rec.lastMotionPerTick.lengthSqr() > baseVel.lengthSqr()) {
+				baseVel = rec.lastMotionPerTick;
+			}
+
+			Vector3f initialVel = new Vector3f(
+				(float) baseVel.x * 20.0f,
+				(float) baseVel.y * 20.0f,
+				(float) baseVel.z * 20.0f
+			);
+			sim.setInitialVelocity(initialVel);
+
+			Vector3f impactDir = (recent && rec.impactDir != null)
+				? new Vector3f((float) rec.impactDir.x, (float) rec.impactDir.y, (float) rec.impactDir.z)
+				: new Vector3f(initialVel);
+			float hitRatio = recent ? rec.hitHeightRatio : 0.55f;
+			boolean isExplosion = recent && rec.isExplosion;
+
+			Vec3 blastCenterVec = (recent && rec.sourcePos != null) ? rec.sourcePos : null;
+			if (!isExplosion && this.lastExplosionCenter != null && (now - this.lastExplosionTimestampMs) < 250L) {
+				double blastDistSq = entity.position().distanceToSqr(this.lastExplosionCenter);
+				float checkRad = computeEffectiveGibExplosionDist(cfg.gibExplosionMaxDist, this.lastExplosionRadius);
+				if (blastDistSq <= (double) (checkRad * checkRad)) {
+					isExplosion = true;
+					blastCenterVec = this.lastExplosionCenter;
+					impactDir = new Vector3f(
+						(float) (entity.getX() - blastCenterVec.x),
+						(float) (entity.getY() + entity.getBbHeight() * 0.5 - blastCenterVec.y),
+						(float) (entity.getZ() - blastCenterVec.z)
+					);
+				}
+			}
+
+			sim.configureEuphoriaReflex(impactDir, hitRatio, isExplosion, entity.getUUID().getLeastSignificantBits() ^ entity.tickCount);
+
+			// Add localized killing-blow torque impulse
+			Vector3f hitPoint = (recent && rec.hitPoint != null)
+				? new Vector3f((float) rec.hitPoint.x, (float) rec.hitPoint.y, (float) rec.hitPoint.z)
+				: new Vector3f((float) entity.getX(), (float) (entity.getY() + entity.getBbHeight() * hitRatio), (float) entity.getZ());
+
+			if (impactDir.lengthSquared() > 1e-4f) {
+				Vector3f dirNorm = new Vector3f(impactDir).normalize();
+				float punchSpeed = isExplosion ? 9.5f : Math.max(2.6f, Math.min(8.5f, initialVel.length() * 0.75f + 2.4f));
+				Vector3f punchImpulse = dirNorm.mul(punchSpeed * cfg.deathImpulseMultiplier * sim.getTotalMass());
+				punchImpulse.y += (isExplosion ? 2.5f : 0.65f) * sim.getTotalMass();
+				sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.55f);
+			} else {
+				// Gentle directional slump when killed by poison/fire/starvation without knockback
+				float yawRad = (float) Math.toRadians(entity.yBodyRot);
+				Vector3f slumpDir = new Vector3f((float) -Math.sin(yawRad) * 0.4f, -0.3f, (float) Math.cos(yawRad) * 0.4f);
+				sim.applyImpulseAtPoint(
+					new Vector3f((float) entity.getX(), (float) (entity.getY() + entity.getBbHeight() * 0.8f), (float) entity.getZ()),
+					slumpDir.mul(sim.getTotalMass() * 1.4f),
+					0.5f
+				);
+			}
+
+			// Disarm held weapons with configured probability before corpse/gib fork
+			if (cfg.disarmOnDeath && cfg.disarmChance > 0.0f && state instanceof ArmedEntityRenderState armed) {
+				disarmHeldWeapons(entity, armed, sim, impactDir, cfg, physCfg);
+			}
+
+			boolean metallic = entity instanceof IronGolem;
+			boolean skeletal = entity instanceof AbstractSkeleton;
+			boolean witherSkeletal = entity instanceof WitherSkeleton;
+			boolean isSlime = entity instanceof Slime;
+			boolean hasArmor = !entity.getItemBySlot(EquipmentSlot.CHEST).isEmpty() || !entity.getItemBySlot(EquipmentSlot.LEGS).isEmpty();
+			float pitch = Math.max(0.65f, Math.min(1.35f, 1.0f / Math.max(entity.getScale(), 0.5f)));
+			BloodProfile bloodProfile = BloodProfile.forEntity(entity, cfg.realisticMobBloodColors);
+			GibProfile gibProfile = GibProfile.forEntity(entity);
+
+			RagdollCorpse corpse = new RagdollCorpse(
+				entity.getId(),
+				state,
+				sim,
+				rig.renderBaseInv(),
+				bloodProfile,
+				gibProfile,
+				metallic,
+				skeletal,
+				witherSkeletal,
+				isSlime,
+				hasArmor,
+				pitch,
+				rig.baseRenderType(),
+				rig.modelTint(),
+				rig.modelPartsByName(),
+				rig.partScaleByName(),
+				rig.syncedSiblingOffsets()
+			);
+			if (recent && rec.lastMotionPerTick != null) {
+				corpse.markAppliedMotionPacketImpulse();
+			}
+
+			// Transfer both live-bound arrows and any pending final-hit arrows onto nearest/exact simulated limbs
+			if (cfg.stuckArrowsEnabled && this.liveArrowTracker.hasArrows(entity.getId())) {
+				this.liveArrowTracker.transferToCorpse(entity, renderer, state, corpse, now);
+			} else if (mc.level != null) {
+				this.liveArrowTracker.pruneStale(mc.level, now);
+			}
+
+			// Immediate HL1 gibbing on close-range explosion death
+			if (cfg.gibEnabled && isExplosion && blastCenterVec != null && mc.level != null) {
+				Vector3f blastCenter = new Vector3f((float) blastCenterVec.x, (float) blastCenterVec.y, (float) blastCenterVec.z);
+				float dist = corpse.getCorePosition().distance(blastCenter);
+				float maxDist = computeEffectiveGibExplosionDist(cfg.gibExplosionMaxDist, this.lastExplosionRadius > 0.5f ? this.lastExplosionRadius : 3.0f);
+				if (shouldExplosionGib(dist, maxDist, entity.getRandom())) {
+					gibCorpse(mc.level, corpse, blastCenter, impactDir, cfg, true);
+					this.handledDeathEntities.put(entity.getId(), now);
+					return;
+				}
+			}
+
+			if (cfg.bloodEnabled && cfg.bloodMistEnabled && bloodProfile.hasBlood() && mc.level != null) {
+				BloodParticleEffects.spawnDeathSpray(mc.level, bloodProfile, hitPoint, impactDir, isExplosion, cfg.bloodIntensity);
+			}
+
+			addCorpse(corpse, cfg.maxActiveRagdolls);
+			this.handledDeathEntities.put(entity.getId(), now);
+		} catch (Throwable t) {
+			KineticRagdollMod.LOGGER.warn("Failed to create ragdoll for entity {}", entity.getType(), t);
+		}
+	}
+
+	private void disarmHeldWeapons(
+		LivingEntity entity,
+		ArmedEntityRenderState armed,
+		RagdollSimulation sim,
+		Vector3f impactDir,
+		RagdollConfig cfg,
+		PhysicsConfig physCfg
+	) {
+		RandomSource rng = entity.getRandom();
+		if (!armed.rightHandItemStack.isEmpty() && rng.nextFloat() < cfg.disarmChance) {
+			ItemStack dropped = armed.rightHandItemStack.copy();
+			armed.rightHandItemState.clear();
+			armed.rightHandItemStack = ItemStack.EMPTY;
+			spawnDisarmedWeaponProp(dropped, sim, "right_arm", impactDir, rng, cfg, physCfg);
+		}
+		if (!armed.leftHandItemStack.isEmpty() && rng.nextFloat() < cfg.disarmChance * 0.72f) {
+			ItemStack dropped = armed.leftHandItemStack.copy();
+			armed.leftHandItemState.clear();
+			armed.leftHandItemStack = ItemStack.EMPTY;
+			spawnDisarmedWeaponProp(dropped, sim, "left_arm", impactDir, rng, cfg, physCfg);
+		}
+	}
+
+	private void spawnDisarmedWeaponProp(
+		ItemStack stack,
+		RagdollSimulation sim,
+		String preferredArm,
+		Vector3f impactDir,
+		RandomSource rng,
+		RagdollConfig cfg,
+		PhysicsConfig physCfg
+	) {
+		RigidBodyPart part = findPartByNameSubstring(sim, preferredArm);
+		if (part == null) {
+			part = sim.getRootPart();
+		}
+		if (part == null) {
+			return;
+		}
+		Vector3f spawnPos = new Vector3f(part.pos);
+		Vector3f dir = impactDir.lengthSquared() > 1e-4f
+			? new Vector3f(impactDir).normalize()
+			: new Vector3f((rng.nextFloat() - 0.5f) * 2.0f, 0.2f, (rng.nextFloat() - 0.5f) * 2.0f).normalize();
+
+		Vector3f initVel = new Vector3f(part.vel)
+			.add(dir.x * (1.5f + rng.nextFloat() * 2.0f), 1.8f + rng.nextFloat() * 1.9f, dir.z * (1.5f + rng.nextFloat() * 2.0f))
+			.add((rng.nextFloat() - 0.5f) * 1.8f, 0.0f, (rng.nextFloat() - 0.5f) * 1.8f);
+		Vector3f angVel = new Vector3f(
+			(rng.nextFloat() - 0.5f) * 16.0f,
+			(rng.nextFloat() - 0.5f) * 16.0f,
+			(rng.nextFloat() - 0.5f) * 14.0f
+		);
+		Quaternionf rot = new Quaternionf(part.rot);
+		addItemProp(new RigidItemProp(
+			RigidItemProp.PropKind.DISARMED_WEAPON,
+			stack,
+			spawnPos,
+			rot,
+			initVel,
+			angVel,
+			new Vector3f(0.22f, 0.04f, 0.22f),
+			2.4f,
+			1.0f,
+			true,
+			BloodProfile.NONE,
+			Math.min(18.0f, cfg.corpseLifetimeSeconds),
+			physCfg
+		));
+	}
+
+	private static RigidBodyPart findPartByNameSubstring(RagdollSimulation sim, String key) {
+		List<RigidBodyPart> parts = sim.getParts();
+		for (int i = 0; i < parts.size(); i++) {
+			RigidBodyPart p = parts.get(i);
+			if (p.name.toLowerCase(Locale.ROOT).contains(key)) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	private void addCorpse(RagdollCorpse corpse, int maxActive) {
+		while (this.corpsesByEntityId.size() >= maxActive && !this.spawnOrder.isEmpty()) {
+			Integer oldestId = this.spawnOrder.pollFirst();
+			if (oldestId != null) {
+				this.corpsesByEntityId.remove(oldestId);
+			}
+		}
+		this.corpsesByEntityId.put(corpse.entityId, corpse);
+		this.spawnOrder.addLast(corpse.entityId);
+	}
+
+	private void addItemProp(RigidItemProp prop) {
+		while (this.itemProps.size() >= MAX_ITEM_PROPS) {
+			this.itemProps.remove(0);
+		}
+		this.itemProps.add(prop);
+	}
+
+	private void addSeveredLimb(SeveredLimbProp limb) {
+		while (this.severedLimbs.size() >= MAX_SEVERED_LIMBS) {
+			this.severedLimbs.remove(0);
+		}
+		this.severedLimbs.add(limb);
+	}
+
+	public void stepFrame(ClientLevel level) {
+		if (level == null) {
+			return;
+		}
+		long now = System.nanoTime();
+		if (this.lastFrameNanoTime == 0L) {
+			this.lastFrameNanoTime = now;
+			return;
+		}
+		float dt = (now - this.lastFrameNanoTime) * 1.0e-9f;
+		this.lastFrameNanoTime = now;
+
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.isPaused() || dt <= 0.0f) {
+			return;
+		}
+		if (!this.liveArrowTracker.isEmpty()) {
+			this.liveArrowTracker.pruneStale(level, System.currentTimeMillis());
+		}
+		if (this.corpsesByEntityId.isEmpty() && this.itemProps.isEmpty()
+			&& this.severedLimbs.isEmpty() && this.lingeringPools.isEmpty()) {
+			return;
+		}
+
+		RagdollConfig cfg = RagdollConfig.get();
+		MinecraftWorldCollider collider = new MinecraftWorldCollider(level);
+		LocalPlayer player = mc.player;
+
+		Iterator<Map.Entry<Integer, RagdollCorpse>> it = this.corpsesByEntityId.entrySet().iterator();
+		while (it.hasNext()) {
+			RagdollCorpse corpse = it.next().getValue();
+
+			if (cfg.playerPushCorpses && player != null && !player.isSpectator()) {
+				applyPlayerBodyPush(corpse, player);
+			}
+
+			float maxImpact = corpse.step(dt, collider, cfg);
+			float coreImpact = corpse.simulation.consumeCoreImpactSpeed();
+			Vector3f limbImpactPos = new Vector3f();
+			float limbImpact = corpse.simulation.consumeLimbImpact(limbImpactPos);
+			corpse.updateBleeding(level, dt, cfg);
+
+			if (cfg.bloodEnabled && cfg.bloodMistEnabled && corpse.shouldEmitImpactBlood(maxImpact)) {
+				BloodParticleEffects.spawnGroundImpactSpatter(
+					level, corpse.bloodProfile, corpse.getCorePosition(), maxImpact, cfg.bloodIntensity
+				);
+			}
+
+			if (cfg.impactSounds) {
+				float coreStrength = corpse.evaluateCoreImpactSoundStrength(coreImpact);
+				if (coreStrength > 0.05f) {
+					playCoreImpactSound(level, corpse, coreStrength);
+				}
+				float limbStrength = corpse.evaluateLimbImpactSoundStrength(limbImpact);
+				if (limbStrength > 0.05f) {
+					playLimbImpactSound(level, corpse, limbImpactPos, limbStrength);
+				}
+			}
+
+			if (corpse.isExpired(cfg.corpseLifetimeSeconds)) {
+				it.remove();
+			}
+		}
+
+		Iterator<RigidItemProp> itemIt = this.itemProps.iterator();
+		while (itemIt.hasNext()) {
+			RigidItemProp prop = itemIt.next();
+			prop.step(level, dt, collider, cfg);
+			if (prop.isExpired()) {
+				itemIt.remove();
+			}
+		}
+
+		Iterator<SeveredLimbProp> limbIt = this.severedLimbs.iterator();
+		while (limbIt.hasNext()) {
+			SeveredLimbProp limb = limbIt.next();
+			limb.step(level, dt, collider, cfg);
+			if (limb.isExpired()) {
+				limbIt.remove();
+			}
+		}
+
+		Iterator<LingeringPool> poolIt = this.lingeringPools.iterator();
+		while (poolIt.hasNext()) {
+			LingeringPool lp = poolIt.next();
+			lp.pool.step(dt);
+			lp.remainingSeconds -= dt;
+			if (lp.remainingSeconds <= 0.0f) {
+				poolIt.remove();
+			}
+		}
+
+		if (this.handledDeathEntities.size() > 256) {
+			long cutoff = System.currentTimeMillis() - 60_000L;
+			this.handledDeathEntities.values().removeIf(ts -> ts < cutoff);
+		}
+	}
+
+	private static void applyPlayerBodyPush(RagdollCorpse corpse, LocalPlayer player) {
+		AABB pBox = player.getBoundingBox().inflate(0.15);
+		if (!corpse.computeWorldBounds().intersects(pBox)) {
+			return;
+		}
+		Vec3 playerCenter = player.position().add(0.0, player.getBbHeight() * 0.45, 0.0);
+		Vec3 pVel = new Vec3(player.getX() - player.xOld, player.getY() - player.yOld, player.getZ() - player.zOld).scale(20.0);
+		List<RigidBodyPart> parts = corpse.simulation.getParts();
+
+		for (int i = 0; i < parts.size(); i++) {
+			RigidBodyPart part = parts.get(i);
+			double dx = part.pos.x - playerCenter.x;
+			double dy = part.pos.y - playerCenter.y;
+			double dz = part.pos.z - playerCenter.z;
+			double distSq = dx * dx + dy * dy + dz * dz;
+			double minDist = part.boundingRadius + 0.42;
+			if (distSq < minDist * minDist && distSq > 1e-6) {
+				double dist = Math.sqrt(distSq);
+				Vector3f pushDir = new Vector3f((float) (dx / dist), 0.15f, (float) (dz / dist)).normalize();
+				float pushScale = Math.min(1.0f, 35.0f / Math.max(part.mass, 5.0f));
+				Vector3f impulse = new Vector3f(
+					pushDir.x * 1.4f + (float) pVel.x * 0.25f,
+					pushDir.y * 0.8f,
+					pushDir.z * 1.4f + (float) pVel.z * 0.25f
+				).mul(part.mass * pushScale * 0.18f);
+				part.applyImpulseAtOffset(impulse, new Vector3f(), new Matrix3f());
+				corpse.simulation.wakeUp();
+			}
+		}
+	}
+
+	/**
+	 * Attempts a left-click melee strike on a ragdoll corpse in front of the player.
+	 * Accumulated bashing triggers Half-Life 1 style gibbing when enabled.
+	 */
+	public boolean tryMeleeCorpse(LocalPlayer player, double maxReach) {
+		RagdollConfig cfg = RagdollConfig.get();
+		if (!cfg.enabled || !cfg.corpseMeleeInteraction || this.corpsesByEntityId.isEmpty() || player == null) {
+			return false;
+		}
+		Vec3 eye = player.getEyePosition();
+		Vec3 look = player.getLookAngle();
+
+		RagdollCorpse bestCorpse = null;
+		RagdollCorpse.HitResult bestHit = null;
+		double bestDist = maxReach;
+
+		for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
+			RagdollCorpse.HitResult hit = corpse.raycast(eye, look, bestDist);
+			if (hit != null && hit.distance() < bestDist) {
+				bestDist = hit.distance();
+				bestCorpse = corpse;
+				bestHit = hit;
+			}
+		}
+
+		if (bestCorpse == null || bestHit == null) {
+			return false;
+		}
+
+		float strength = 6.2f * cfg.deathImpulseMultiplier;
+		Vector3f imp = new Vector3f((float) look.x, (float) Math.max(0.22, look.y + 0.28), (float) look.z)
+			.normalize()
+			.mul(strength * Math.min(85.0f, bestCorpse.simulation.getTotalMass() * 0.65f));
+		bestCorpse.simulation.applyImpulseAtPoint(bestHit.hitPoint(), imp, 0.45f);
+
+		if (player.level() instanceof ClientLevel level) {
+			if (cfg.bloodEnabled && bestCorpse.bloodProfile.hasBlood()) {
+				if (cfg.bloodMistEnabled) {
+					BloodParticleEffects.spawnMeleeHitSpray(
+						level,
+						bestCorpse.bloodProfile,
+						bestHit.hitPoint(),
+						new Vector3f((float) look.x, (float) look.y, (float) look.z),
+						cfg.bloodIntensity
+					);
+				}
+				if (cfg.bloodPoolEnabled) {
+					bestCorpse.addImpactBloodSpatter(level, bestHit.hitPoint(), cfg);
+				}
+			}
+
+			if (cfg.impactSounds) {
+				playCoreImpactSound(level, bestCorpse, 0.65f);
+			}
+
+			if (cfg.gibEnabled) {
+				float hitWeight = computeBashWeight(player);
+				if (bestCorpse.recordBashAndShouldGib(hitWeight, cfg.gibBashHitsRequired)) {
+					this.corpsesByEntityId.remove(bestCorpse.entityId);
+					Vector3f blastCenter = new Vector3f(bestHit.hitPoint()).sub(
+						(float) look.x * 0.35f, (float) look.y * 0.35f + 0.15f, (float) look.z * 0.35f
+					);
+					Vector3f dirHint = new Vector3f((float) look.x, (float) Math.max(0.25, look.y + 0.35), (float) look.z);
+					gibCorpse(level, bestCorpse, blastCenter, dirHint, cfg, false);
+				}
+			}
+		}
+		return true;
+	}
+
+	private static float computeBashWeight(LocalPlayer player) {
+		float base = player.getMainHandItem().isEmpty() ? 0.90f : 1.05f;
+		float swing = player.getAttackStrengthScale(0.5f);
+		return swing >= 0.85f ? base * 1.40f : base * 0.85f;
+	}
+
+	private static void playCoreImpactSound(ClientLevel level, RagdollCorpse corpse, float strength) {
+		Vector3f p = corpse.getCorePosition();
+		if (corpse.isMetallic) {
+			float pitch = Mth.clamp(corpse.basePitch * (0.76f + 0.12f * (1.0f - strength)), 0.5f, 1.2f);
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.HEAVY_CORE_FALL, SoundSource.NEUTRAL, Math.min(0.85f, 0.25f + strength * 0.52f), pitch, false);
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.IRON_GOLEM_DAMAGE, SoundSource.NEUTRAL, Math.min(0.55f, 0.18f + strength * 0.32f), pitch * 0.92f, false);
+			return;
+		}
+		if (corpse.isSkeletal) {
+			float pitch = Mth.clamp(corpse.basePitch * (0.94f + 0.16f * (1.0f - strength)), 0.65f, 1.35f);
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_FALL, SoundSource.NEUTRAL, Math.min(0.75f, 0.22f + strength * 0.45f), pitch, false);
+			if (strength > 0.38f) {
+				level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_BREAK, SoundSource.NEUTRAL, Math.min(0.32f, strength * 0.28f), pitch * 1.05f, false);
+			}
+			return;
+		}
+		if (corpse.isSlime) {
+			float pitch = Mth.clamp(corpse.basePitch * 0.85f, 0.60f, 1.15f);
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.SLIME_BLOCK_FALL, SoundSource.NEUTRAL, Math.min(0.70f, 0.20f + strength * 0.44f), pitch, false);
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.SLIME_SQUISH, SoundSource.NEUTRAL, Math.min(0.45f, 0.15f + strength * 0.30f), pitch * 0.92f, false);
+			return;
+		}
+
+		// Source-Engine / HL2 style heavy fleshy torso thud: sub-bass packed mud + low-pitched body fall + optional armor rattle
+		float thumpPitch = Mth.clamp(corpse.basePitch * (0.60f + 0.10f * (1.0f - strength)), 0.46f, 0.95f);
+		float fallPitch = Mth.clamp(corpse.basePitch * (0.76f + 0.12f * (1.0f - strength)), 0.56f, 1.08f);
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.PACKED_MUD_FALL, SoundSource.NEUTRAL, Math.min(0.85f, 0.26f + strength * 0.54f), thumpPitch, false);
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.PLAYER_BIG_FALL, SoundSource.NEUTRAL, Math.min(0.65f, 0.18f + strength * 0.42f), fallPitch, false);
+		if (corpse.hasArmor) {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.ARMOR_EQUIP_CHAIN.value(), SoundSource.NEUTRAL, Math.min(0.36f, 0.12f + strength * 0.24f), 0.86f, false);
+		}
+	}
+
+	private static void playLimbImpactSound(ClientLevel level, RagdollCorpse corpse, Vector3f limbPos, float strength) {
+		if (corpse.isMetallic) {
+			level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.CHAIN_FALL, SoundSource.NEUTRAL, Math.min(0.42f, 0.12f + strength * 0.28f), 0.82f, false);
+			return;
+		}
+		if (corpse.isSkeletal) {
+			level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.BONE_BLOCK_FALL, SoundSource.NEUTRAL, Math.min(0.38f, 0.12f + strength * 0.25f), corpse.basePitch * 1.18f, false);
+			return;
+		}
+		if (corpse.isSlime) {
+			return;
+		}
+		// Secondary HL2 limb-slap / stair-roll cadence
+		float slapPitch = Mth.clamp(corpse.basePitch * (0.80f + 0.12f * (1.0f - strength)), 0.58f, 1.15f);
+		level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.PLAYER_SMALL_FALL, SoundSource.NEUTRAL, Math.min(0.45f, 0.14f + strength * 0.28f), slapPitch, false);
+		level.playLocalSound(limbPos.x, limbPos.y, limbPos.z, SoundEvents.PACKED_MUD_HIT, SoundSource.NEUTRAL, Math.min(0.30f, 0.08f + strength * 0.20f), slapPitch * 0.86f, false);
+	}
+
+	private void gibCorpse(
+		ClientLevel level,
+		RagdollCorpse corpse,
+		Vector3f blastCenter,
+		Vector3f directionHint,
+		RagdollConfig cfg,
+		boolean isExplosionGib
+	) {
+		RandomSource rng = level.random;
+		PhysicsConfig physCfg = cfg.toPhysicsConfig();
+		GibProfile gibProfile = corpse.gibProfile;
+		Vector3f corePos = corpse.getCorePosition();
+		float chunkLifetime = Math.min(20.0f, cfg.corpseLifetimeSeconds);
+
+		// Preserve existing ground blood pools that the corpse had already bled out
+		List<BloodPool> oldPools = corpse.drainBloodPools();
+		float rem = Math.max(4.0f, cfg.corpseLifetimeSeconds - corpse.simulation.getAgeSeconds());
+		for (int i = 0; i < oldPools.size(); i++) {
+			this.lingeringPools.add(new LingeringPool(oldPools.get(i), rem));
+		}
+
+		// 1. Custom head / skull item replacement when applicable (Skeletons, Iron Golems, Creepers)
+		Item primaryHead = gibProfile.pickPrimaryHeadItem();
+		if (primaryHead != null) {
+			RigidBodyPart headPart = findPartByNameSubstring(corpse.simulation, "head");
+			Vector3f skullPos = headPart != null ? new Vector3f(headPart.pos) : new Vector3f(corePos).add(0.0f, 0.45f, 0.0f);
+			Vector3f skullVel = computeGibLaunchVel(skullPos, blastCenter, directionHint, 4.5f, 3.8f, rng);
+			RigidItemProp.PropKind headKind = gibProfile.propKindForChunk(primaryHead);
+			addItemProp(new RigidItemProp(
+				headKind,
+				new ItemStack(primaryHead),
+				skullPos,
+				headPart != null ? new Quaternionf(headPart.rot) : new Quaternionf(),
+				skullVel,
+				randomAngVel(rng, 14.0f),
+				new Vector3f(0.18f, 0.18f, 0.18f),
+				headKind == RigidItemProp.PropKind.METAL_GIB ? 5.0f : 3.8f,
+				0.95f,
+				false,
+				BloodProfile.NONE,
+				chunkLifetime,
+				physCfg
+			));
+		}
+
+		// 2. Isolated detached ModelPart limbs for organic & creeper mobs (retaining original skin & stuck arrows)
+		if (gibProfile.hasSeveredLimbs() && corpse.baseRenderType != null) {
+			Set<ModelPart> rigidParts = new HashSet<>(corpse.modelParts.values());
+			List<RigidBodyPart> simParts = corpse.simulation.getParts();
+			List<StuckArrowAttachment> corpseArrows = corpse.getStuckArrows();
+
+			for (int i = 0; i < simParts.size(); i++) {
+				RigidBodyPart part = simParts.get(i);
+				if (gibProfile.replaceHeadWithCustomSkull() && part.role == RigidBodyPart.PartRole.HEAD) {
+					continue;
+				}
+				ModelPart mp = corpse.modelParts.get(part.name);
+				if (mp == null) {
+					continue;
+				}
+				float scale = corpse.partScales.getOrDefault(part.name, 1.0f);
+				Vector3f launchVel = computeGibLaunchVel(part.pos, blastCenter, directionHint, 4.8f, 3.6f, rng);
+				Vector3f launchImpulse = launchVel.mul(part.mass, new Vector3f());
+
+				SeveredLimbProp limb = new SeveredLimbProp(
+					mp,
+					rigidParts,
+					corpse.baseRenderType,
+					scale,
+					corpse.baseTintColor,
+					part,
+					launchImpulse,
+					randomAngVel(rng, 14.0f),
+					corpse.bloodProfile,
+					chunkLifetime,
+					physCfg
+				);
+
+				for (int a = 0; a < corpseArrows.size(); a++) {
+					StuckArrowAttachment arrow = corpseArrows.get(a);
+					if (arrow.attachedPart == part) {
+						limb.attachArrow(arrow);
+					}
+				}
+				addSeveredLimb(limb);
+			}
+		}
+
+		// 3. Species-accurate Half-Life 1 gib chunks (TNT/redstone, slime gel, rotten flesh, meat, or bones)
+		int chunkCount = gibProfile.chunkCount(rng);
+		for (int i = 0; i < chunkCount; i++) {
+			Vector3f gPos = new Vector3f(corePos).add(
+				(rng.nextFloat() - 0.5f) * 0.55f,
+				0.10f + rng.nextFloat() * 0.50f,
+				(rng.nextFloat() - 0.5f) * 0.55f
+			);
+			Item chunkItem = gibProfile.pickChunkItem(i, chunkCount, rng);
+			RigidItemProp.PropKind kind = gibProfile.propKindForChunk(chunkItem);
+			boolean isBlockChunk = (chunkItem == Items.TNT || chunkItem == Items.SLIME_BLOCK
+				|| chunkItem == Items.MAGMA_BLOCK || chunkItem == Items.SCULK);
+			float visScale = isBlockChunk ? (0.52f + rng.nextFloat() * 0.16f) : (0.78f + rng.nextFloat() * 0.16f);
+			boolean flatRest = !isBlockChunk;
+			BloodProfile chunkBlood = (kind == RigidItemProp.PropKind.FLESH_GIB || kind == RigidItemProp.PropKind.SLIME_GIB)
+				? corpse.bloodProfile
+				: BloodProfile.NONE;
+
+			addItemProp(new RigidItemProp(
+				kind,
+				new ItemStack(chunkItem),
+				gPos,
+				randomQuat(rng),
+				computeGibLaunchVel(gPos, blastCenter, directionHint, 5.8f, 4.4f, rng),
+				randomAngVel(rng, 19.0f),
+				isBlockChunk ? new Vector3f(0.18f, 0.18f, 0.18f) : new Vector3f(0.16f, 0.045f, 0.16f),
+				isBlockChunk ? 3.0f : 1.9f,
+				visScale,
+				flatRest,
+				chunkBlood,
+				chunkLifetime,
+				physCfg
+			));
+		}
+
+		// 4. Particles: bone dust / war-movie explosion crimson fog + liquid droplets / slime gel spray
+		if (gibProfile.isSkeletalOnly() || gibProfile == GibProfile.IRON_GOLEM || gibProfile == GibProfile.MAGMA_CUBE) {
+			BloodParticleEffects.spawnBoneShatterDust(level, corePos, gibProfile == GibProfile.WITHER_SKELETON);
+		} else if (cfg.bloodEnabled && corpse.bloodProfile.hasBlood()) {
+			if (cfg.bloodMistEnabled) {
+				boolean movieFog = isExplosionGib && gibProfile != GibProfile.CREEPER && gibProfile != GibProfile.SLIME;
+				BloodParticleEffects.spawnGibExplosion(level, corpse.bloodProfile, corePos, cfg.bloodIntensity, movieFog);
+			}
+			if (cfg.bloodPoolEnabled && gibProfile != GibProfile.CREEPER) {
+				corpse.addImpactBloodSpatter(level, corePos, cfg);
+				for (BloodPool p : corpse.drainBloodPools()) {
+					this.lingeringPools.add(new LingeringPool(p, Math.max(8.0f, chunkLifetime)));
+				}
+			}
+		}
+
+		// 5. Impact / gib burst sound tailored to species
+		if (cfg.impactSounds) {
+			switch (gibProfile) {
+				case SKELETON, WITHER_SKELETON ->
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.BONE_BLOCK_BREAK, SoundSource.NEUTRAL, 1.0f, corpse.basePitch, false);
+				case IRON_GOLEM ->
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.IRON_GOLEM_DAMAGE, SoundSource.NEUTRAL, 1.0f, 0.78f, false);
+				case CREEPER -> {
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.SAND_BREAK, SoundSource.NEUTRAL, 0.95f, 0.78f, false);
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.PACKED_MUD_BREAK, SoundSource.NEUTRAL, 0.75f, 0.85f, false);
+				}
+				case SLIME, MAGMA_CUBE -> {
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.SLIME_BLOCK_BREAK, SoundSource.NEUTRAL, 0.95f, 0.82f, false);
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.SLIME_SQUISH, SoundSource.NEUTRAL, 0.85f, 0.78f, false);
+				}
+				case WARDEN -> {
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.SCULK_BLOCK_BREAK, SoundSource.NEUTRAL, 0.95f, 0.75f, false);
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.MUD_BREAK, SoundSource.NEUTRAL, 0.85f, 0.80f, false);
+				}
+				default -> {
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.SLIME_SQUISH, SoundSource.NEUTRAL, 0.92f, 0.76f + rng.nextFloat() * 0.16f, false);
+					level.playLocalSound(corePos.x, corePos.y, corePos.z, SoundEvents.PACKED_MUD_BREAK, SoundSource.NEUTRAL, 0.88f, 0.72f, false);
+				}
+			}
+		}
+	}
+
+	private static Vector3f computeGibLaunchVel(
+		Vector3f partPos,
+		Vector3f blastCenter,
+		Vector3f directionHint,
+		float radialSpeed,
+		float upBoost,
+		RandomSource rng
+	) {
+		Vector3f out = new Vector3f(partPos).sub(blastCenter);
+		if (out.lengthSquared() < 1e-4f) {
+			out.set((rng.nextFloat() - 0.5f) * 2.0f, 0.5f, (rng.nextFloat() - 0.5f) * 2.0f);
+		}
+		out.normalize();
+		if (directionHint != null && directionHint.lengthSquared() > 1e-4f) {
+			Vector3f hint = new Vector3f(directionHint).normalize();
+			out.lerp(hint, 0.35f).normalize();
+		}
+		float speedScale = 0.75f + rng.nextFloat() * 0.65f;
+		return new Vector3f(
+			out.x * radialSpeed * speedScale + (rng.nextFloat() - 0.5f) * 2.2f,
+			Math.max(1.2f, out.y * radialSpeed * 0.6f + upBoost * (0.65f + rng.nextFloat() * 0.55f)),
+			out.z * radialSpeed * speedScale + (rng.nextFloat() - 0.5f) * 2.2f
+		);
+	}
+
+	private static Vector3f randomAngVel(RandomSource rng, float maxRate) {
+		return new Vector3f(
+			(rng.nextFloat() - 0.5f) * maxRate,
+			(rng.nextFloat() - 0.5f) * maxRate,
+			(rng.nextFloat() - 0.5f) * maxRate
+		);
+	}
+
+	private static Quaternionf randomQuat(RandomSource rng) {
+		return new Quaternionf()
+			.rotateYXZ(rng.nextFloat() * Mth.TWO_PI, rng.nextFloat() * Mth.TWO_PI, rng.nextFloat() * Mth.TWO_PI)
+			.normalize();
+	}
+
+	public void submitWorldProps(
+		ClientLevel level,
+		PoseStack poseStack,
+		SubmitNodeCollector submitNodeCollector,
+		Vec3 cameraPos
+	) {
+		RagdollConfig cfg = RagdollConfig.get();
+		if (!cfg.enabled || level == null) {
+			return;
+		}
+		if (cfg.bloodEnabled && cfg.bloodPoolEnabled && !this.lingeringPools.isEmpty()) {
+			for (int i = 0; i < this.lingeringPools.size(); i++) {
+				LingeringPool lp = this.lingeringPools.get(i);
+				lp.pool.submitGeometry(level, poseStack, submitNodeCollector, cameraPos, lp.remainingSeconds, cfg);
+			}
+		}
+		if (!this.corpsesByEntityId.isEmpty()) {
+			for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
+				corpse.submitBloodPools(level, poseStack, submitNodeCollector, cameraPos, cfg);
+				corpse.submitStuckArrows(level, poseStack, submitNodeCollector, cameraPos, cfg);
+			}
+		}
+		for (int i = 0; i < this.itemProps.size(); i++) {
+			this.itemProps.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, cfg);
+		}
+		for (int i = 0; i < this.severedLimbs.size(); i++) {
+			this.severedLimbs.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, cfg);
+		}
+	}
+
+	public void collectVisibleRenderStates(
+		ClientLevel level,
+		Frustum frustum,
+		Vec3 cameraPos,
+		List<EntityRenderState> outRenderStates
+	) {
+		if (!RagdollConfig.get().enabled || this.corpsesByEntityId.isEmpty() || level == null) {
+			return;
+		}
+		RagdollConfig cfg = RagdollConfig.get();
+		for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
+			if (corpse.isVisible(frustum, cameraPos)) {
+				outRenderStates.add(corpse.prepareRenderState(level, cfg));
+			}
+		}
+	}
+}

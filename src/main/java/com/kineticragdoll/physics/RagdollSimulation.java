@@ -1,0 +1,617 @@
+package com.kineticragdoll.physics;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Random;
+import java.util.Set;
+import org.joml.Matrix3f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+
+/**
+ * Full articulated ragdoll simulation combining XPBD rigid-body joints, asymmetric
+ * swing-twist limits, GTA IV Euphoria dying muscle reflex decay, and Source Engine
+ * point-of-impact momentum conservation.
+ */
+public final class RagdollSimulation {
+	private final List<RigidBodyPart> parts = new ArrayList<>();
+	private final List<RagdollJoint> joints = new ArrayList<>();
+	private final Set<Long> connectedPairs = new HashSet<>();
+	private final List<WorldCollider.ColliderBox> cachedColliders = new ArrayList<>(64);
+	private final List<ObbAabbContactSolver.ContactPoint> stepContacts = new ArrayList<>(32);
+	private final ObbAabbContactSolver contactSolver = new ObbAabbContactSolver();
+	private final Matrix3f tmpInvI = new Matrix3f();
+
+	private PhysicsConfig config;
+	private RigidBodyPart rootPart;
+	private float accumulator;
+	private float ageSeconds;
+	private float sleepTimerSeconds;
+	private boolean sleeping;
+	private float maxRecentImpactSpeed;
+	private float maxCoreImpactSpeed;
+	private float maxLimbImpactSpeed;
+	private final Vector3f maxLimbImpactPos = new Vector3f();
+
+	public RagdollSimulation(PhysicsConfig config) {
+		this.config = config;
+	}
+
+	public void setConfig(PhysicsConfig config) {
+		this.config = config;
+	}
+
+	public PhysicsConfig getConfig() {
+		return this.config;
+	}
+
+	public int addPart(RigidBodyPart part, boolean isRoot) {
+		this.parts.add(part);
+		if (isRoot || this.rootPart == null) {
+			this.rootPart = part;
+		}
+		return part.index;
+	}
+
+	public void addJoint(RagdollJoint joint) {
+		this.joints.add(joint);
+		this.connectedPairs.add(pairKey(joint.parent.index, joint.child.index));
+	}
+
+	public void ignoreSelfCollision(int indexA, int indexB) {
+		this.connectedPairs.add(pairKey(indexA, indexB));
+	}
+
+	/**
+	 * Marks any non-jointed part pairs that already touch/overlap in the resting spawn pose
+	 * (such as tightly clustered spider leg sockets) so self-collision never fights joint anchors.
+	 */
+	public void finalizeRestPose() {
+		Vector3f a0 = new Vector3f(), a1 = new Vector3f(), b0 = new Vector3f(), b1 = new Vector3f();
+		Vector3f axisA = new Vector3f(), axisB = new Vector3f();
+		Vector3f cA = new Vector3f(), cB = new Vector3f();
+		int n = this.parts.size();
+		for (int i = 0; i < n; i++) {
+			RigidBodyPart pa = this.parts.get(i);
+			pa.rot.transform(pa.capsuleAxisLocal, axisA);
+			a0.set(pa.pos).fma(-pa.capsuleHalfLength, axisA);
+			a1.set(pa.pos).fma(pa.capsuleHalfLength, axisA);
+			for (int j = i + 1; j < n; j++) {
+				RigidBodyPart pb = this.parts.get(j);
+				long key = pairKey(pa.index, pb.index);
+				if (this.connectedPairs.contains(key)) {
+					continue;
+				}
+				pb.rot.transform(pb.capsuleAxisLocal, axisB);
+				b0.set(pb.pos).fma(-pb.capsuleHalfLength, axisB);
+				b1.set(pb.pos).fma(pb.capsuleHalfLength, axisB);
+				closestPointsOnSegments(a0, a1, b0, b1, cA, cB);
+				float minSep = (pa.capsuleRadius + pb.capsuleRadius) * 1.18f;
+				if (cA.distanceSquared(cB) < minSep * minSep) {
+					this.connectedPairs.add(key);
+				}
+			}
+		}
+	}
+
+	public List<RigidBodyPart> getParts() {
+		return this.parts;
+	}
+
+	public List<RagdollJoint> getJoints() {
+		return this.joints;
+	}
+
+	public RigidBodyPart getRootPart() {
+		return this.rootPart;
+	}
+
+	public float getAgeSeconds() {
+		return this.ageSeconds;
+	}
+
+	public boolean isSleeping() {
+		return this.sleeping;
+	}
+
+	public float consumeMaxImpactSpeed() {
+		float v = this.maxRecentImpactSpeed;
+		this.maxRecentImpactSpeed = 0.0f;
+		return v;
+	}
+
+	public float consumeCoreImpactSpeed() {
+		float v = this.maxCoreImpactSpeed;
+		this.maxCoreImpactSpeed = 0.0f;
+		return v;
+	}
+
+	public float consumeLimbImpact(Vector3f outPos) {
+		float v = this.maxLimbImpactSpeed;
+		if (v > 0.0f && outPos != null) {
+			outPos.set(this.maxLimbImpactPos);
+		}
+		this.maxLimbImpactSpeed = 0.0f;
+		return v;
+	}
+
+	public void wakeUp() {
+		this.sleeping = false;
+		this.sleepTimerSeconds = 0.0f;
+		for (int i = 0; i < this.parts.size(); i++) {
+			this.parts.get(i).sleeping = false;
+		}
+	}
+
+	public float getTotalMass() {
+		float total = 0.0f;
+		for (int i = 0; i < this.parts.size(); i++) {
+			total += this.parts.get(i).mass;
+		}
+		return total;
+	}
+
+	/**
+	 * Applies linear velocity equally to all parts (e.g. preserving entity momentum at death).
+	 */
+	public void setInitialVelocity(Vector3f vel) {
+		for (int i = 0; i < this.parts.size(); i++) {
+			this.parts.get(i).vel.set(vel);
+		}
+		wakeUp();
+	}
+
+	/**
+	 * Applies a Source-style localized impact impulse with real lever-arm torque (r x J).
+	 * Hitting the head snaps the head & upper torso back; hitting legs sweeps legs out.
+	 */
+	public void applyImpulseAtPoint(Vector3f worldPoint, Vector3f impulse, float spreadRadius) {
+		if (this.parts.isEmpty() || impulse.lengthSquared() < 1e-8f) {
+			return;
+		}
+		wakeUp();
+
+		float[] weights = new float[this.parts.size()];
+		float weightSum = 0.0f;
+		float sigmaSq = Math.max(spreadRadius * spreadRadius, 0.08f);
+
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart part = this.parts.get(i);
+			float distSq = part.pos.distanceSquared(worldPoint);
+			float w = (float) Math.exp(-distSq / sigmaSq);
+			if (part.role == RigidBodyPart.PartRole.CORE) {
+				w += 0.28f; // Torso always carries baseline linear transfer
+			}
+			weights[i] = w;
+			weightSum += w;
+		}
+		if (weightSum < 1e-5f) {
+			weightSum = 1.0f;
+		}
+
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart part = this.parts.get(i);
+			float share = weights[i] / weightSum;
+			if (share < 0.01f) {
+				continue;
+			}
+			Vector3f localImp = new Vector3f(impulse).mul(share);
+			Vector3f r = new Vector3f(worldPoint).sub(part.pos);
+			// Clamp lever arm slightly so tiny extremity hits don't cause excessive spin
+			float rLen = r.length();
+			if (rLen > 0.65f) {
+				r.mul(0.65f / rLen);
+			}
+			part.computeWorldInvInertia(this.tmpInvI);
+			part.applyImpulseAtOffset(localImp, r, this.tmpInvI);
+		}
+	}
+
+	/**
+	 * Applies an outward blast wave with slight vertical lift and chaotic limb tumble.
+	 */
+	public void applyRadialExplosion(Vector3f center, float radius, float strength, long seed) {
+		if (this.parts.isEmpty()) {
+			return;
+		}
+		Random rng = new Random(seed);
+		boolean anyAffected = false;
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart part = this.parts.get(i);
+			Vector3f delta = new Vector3f(part.pos).sub(center);
+			float dist = Math.max(0.35f, delta.length());
+			if (dist > radius) {
+				continue;
+			}
+			anyAffected = true;
+			float falloff = 1.0f - (dist / radius);
+			falloff = falloff * falloff;
+			Vector3f dir = delta.div(dist);
+			dir.y += 0.45f + 0.2f * rng.nextFloat();
+			dir.normalize();
+
+			float impMag = strength * falloff * part.mass;
+			Vector3f imp = dir.mul(impMag);
+			Vector3f offset = new Vector3f(
+				(rng.nextFloat() - 0.5f) * 0.25f,
+				(rng.nextFloat() - 0.5f) * 0.25f,
+				(rng.nextFloat() - 0.5f) * 0.25f
+			);
+			part.computeWorldInvInertia(this.tmpInvI);
+			part.applyImpulseAtOffset(imp, offset, this.tmpInvI);
+		}
+		if (anyAffected) {
+			wakeUp();
+		}
+	}
+
+	/**
+	 * Configures GTA IV Euphoria-inspired dying reflex joint targets based on where and
+	 * how the NPC received its fatal blow (headshot back-snap, chest hunch, leg collapse, slump).
+	 */
+	public void configureEuphoriaReflex(Vector3f impactDirWorld, float hitHeightRatio, boolean isExplosion, long seed) {
+		Random rng = new Random(seed);
+		float sideSign = rng.nextBoolean() ? 1.0f : -1.0f;
+
+		// Determine directional hit relative to body's facing (+Z or local)
+		float forwardDot = 0.0f;
+		if (this.rootPart != null && impactDirWorld.lengthSquared() > 1e-5f) {
+			Vector3f dirLocal = this.rootPart.rot.transformInverse(new Vector3f(impactDirWorld).normalize());
+			forwardDot = dirLocal.z; // >0 means hit from front moving backward
+		}
+
+		for (int i = 0; i < this.joints.size(); i++) {
+			RagdollJoint joint = this.joints.get(i);
+			RigidBodyPart.PartRole role = joint.child.role;
+			joint.reflexBias.identity();
+
+			if (isExplosion) {
+				if (role == RigidBodyPart.PartRole.ARM) {
+					float flare = (joint.child.name.contains("left") ? -1.0f : 1.0f) * (0.45f + 0.25f * rng.nextFloat());
+					joint.reflexBias.rotateXYZ(-0.35f, 0.0f, flare);
+				} else if (role == RigidBodyPart.PartRole.LEG) {
+					joint.reflexBias.rotateXYZ(0.25f, 0.0f, (rng.nextFloat() - 0.5f) * 0.35f);
+				}
+				continue;
+			}
+
+			if (hitHeightRatio > 0.72f) {
+				// Headshot: head snaps away from blow, arms flare defensively, knees/hips buckle
+				if (role == RigidBodyPart.PartRole.HEAD) {
+					float pitch = forwardDot >= 0.0f ? -0.42f : 0.42f;
+					joint.reflexBias.rotateXYZ(pitch, sideSign * 0.18f, sideSign * 0.14f);
+				} else if (role == RigidBodyPart.PartRole.ARM) {
+					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
+					joint.reflexBias.rotateXYZ(-0.45f, 0.0f, sign * 0.38f);
+				} else if (role == RigidBodyPart.PartRole.LEG) {
+					joint.reflexBias.rotateXYZ(0.32f + 0.12f * rng.nextFloat(), 0.0f, sideSign * 0.10f);
+				}
+			} else if (hitHeightRatio >= 0.38f) {
+				// Body / chest shot: hunch forward toward impact, arms curl inward slightly, legs give out
+				if (role == RigidBodyPart.PartRole.HEAD) {
+					joint.reflexBias.rotateXYZ(0.35f, sideSign * 0.15f, 0.0f);
+				} else if (role == RigidBodyPart.PartRole.ARM) {
+					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
+					joint.reflexBias.rotateXYZ(-0.55f, sign * 0.28f, -sign * 0.15f);
+				} else if (role == RigidBodyPart.PartRole.LEG) {
+					joint.reflexBias.rotateXYZ(0.38f, 0.0f, 0.08f * (rng.nextFloat() - 0.5f));
+				}
+			} else {
+				// Low hit / slump: head droops, legs buckle unevenly
+				if (role == RigidBodyPart.PartRole.HEAD) {
+					joint.reflexBias.rotateXYZ(0.42f, 0.0f, sideSign * 0.20f);
+				} else if (role == RigidBodyPart.PartRole.LEG) {
+					joint.reflexBias.rotateXYZ(0.45f, 0.0f, sideSign * 0.16f);
+				} else if (role == RigidBodyPart.PartRole.ARM) {
+					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
+					joint.reflexBias.rotateXYZ(-0.20f, 0.0f, sign * 0.18f);
+				}
+			}
+		}
+	}
+
+	public float getCurrentMuscleTone() {
+		if (this.config.euphoriaDuration() <= 1e-4f || this.ageSeconds >= this.config.euphoriaDuration() * 2.5f) {
+			return 0.0f;
+		}
+		float tau = this.config.euphoriaDuration() * 0.5f;
+		return this.config.initialMuscleTone() * (float) Math.exp(-this.ageSeconds / Math.max(tau, 0.05f));
+	}
+
+	public void step(float frameDtSeconds, WorldCollider collider) {
+		if (this.parts.isEmpty() || frameDtSeconds <= 0.0f) {
+			return;
+		}
+
+		float clampedDt = Math.min(frameDtSeconds, 0.05f);
+		this.ageSeconds += clampedDt;
+
+		// Compute expanded AABB for this ragdoll and fetch block colliders once per frame
+		float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+		float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			float pad = p.boundingRadius + 0.35f + p.vel.length() * clampedDt;
+			minX = Math.min(minX, p.pos.x - pad);
+			minY = Math.min(minY, p.pos.y - pad - 0.15f);
+			minZ = Math.min(minZ, p.pos.z - pad);
+			maxX = Math.max(maxX, p.pos.x + pad);
+			maxY = Math.max(maxY, p.pos.y + pad);
+			maxZ = Math.max(maxZ, p.pos.z + pad);
+		}
+		this.cachedColliders.clear();
+		collider.collectBlockColliders(minX, minY, minZ, maxX, maxY, maxZ, this.cachedColliders);
+
+		// Wake sleeping ragdoll if floor underneath was broken or fluid arrived
+		if (this.sleeping) {
+			if (isStillSupported(collider)) {
+				return;
+			}
+			wakeUp();
+		}
+
+		this.accumulator += clampedDt;
+		float h = this.config.substepDt();
+		int substeps = 0;
+		while (this.accumulator >= h && substeps < this.config.maxSubstepsPerFrame()) {
+			this.accumulator -= h;
+			stepSubstep(h, collider);
+			substeps++;
+		}
+		if (this.accumulator > h * 2.0f) {
+			this.accumulator = 0.0f;
+		}
+
+		updateSleepState(clampedDt);
+	}
+
+	private boolean isStillSupported(WorldCollider collider) {
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z);
+			if (fluid.submergedFactor() > 0.15f) {
+				return false;
+			}
+			double probeMinY = p.pos.y - p.boundingRadius - 0.08;
+			double probeMaxY = p.pos.y + p.boundingRadius;
+			for (int b = 0; b < this.cachedColliders.size(); b++) {
+				WorldCollider.ColliderBox box = this.cachedColliders.get(b);
+				if (box.intersects(p.pos.x - p.boundingRadius, probeMinY, p.pos.z - p.boundingRadius,
+					p.pos.x + p.boundingRadius, probeMaxY, p.pos.z + p.boundingRadius)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private void stepSubstep(float h, WorldCollider collider) {
+		float muscleTone = getCurrentMuscleTone();
+		float linDrag = Math.max(0.0f, 1.0f - this.config.linearAirDrag() * h);
+		float angDrag = Math.max(0.0f, 1.0f - this.config.angularAirDrag() * h);
+
+		// 1. Integrate forces & predict positions/orientations
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			p.lastImpactSpeed = 0.0f;
+			p.prevPos.set(p.pos);
+			p.prevRot.set(p.rot);
+
+			p.vel.y += this.config.gravity() * h;
+
+			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z);
+			if (fluid.submergedFactor() > 0.0f) {
+				float sub = fluid.submergedFactor();
+				// Water buoyancy + heavy fluid drag + flow push
+				p.vel.y += (-this.config.gravity() * 1.08f) * sub * h;
+				p.vel.x += (fluid.flowX() * 12.0f) * sub * h;
+				p.vel.y += (fluid.flowY() * 12.0f) * sub * h;
+				p.vel.z += (fluid.flowZ() * 12.0f) * sub * h;
+				float fluidDamp = Math.max(0.0f, 1.0f - (fluid.isLava() ? 8.5f : 4.2f) * sub * h);
+				p.vel.mul(fluidDamp);
+				p.angVel.mul(fluidDamp);
+			}
+
+			p.vel.mul(linDrag);
+			p.angVel.mul(angDrag);
+
+			// Clamp extreme velocity to keep collisions tunnel-free
+			float speedSq = p.vel.lengthSquared();
+			if (speedSq > 45.0f * 45.0f) {
+				p.vel.mul(45.0f / (float) Math.sqrt(speedSq));
+			}
+			float angSq = p.angVel.lengthSquared();
+			if (angSq > 32.0f * 32.0f) {
+				p.angVel.mul(32.0f / (float) Math.sqrt(angSq));
+			}
+
+			p.pos.fma(h, p.vel);
+			p.applyWorldRotationDelta(p.angVel.x * h, p.angVel.y * h, p.angVel.z * h);
+		}
+
+		// 2. XPBD position & angular constraints solver loop
+		this.stepContacts.clear();
+		int iters = this.config.solverIterations();
+		for (int iter = 0; iter < iters; iter++) {
+			for (int j = 0; j < this.joints.size(); j++) {
+				this.joints.get(j).solvePositionAndAngles(h, muscleTone, this.config.residualJointStiffness());
+			}
+			solveSelfCollisions(h);
+			boolean record = (iter == 0);
+			for (int i = 0; i < this.parts.size(); i++) {
+				this.contactSolver.solvePartCollisions(this.parts.get(i), this.cachedColliders, h, this.stepContacts, record);
+			}
+		}
+
+		// 3. Derive velocities from XPBD displacement
+		float invH = 1.0f / h;
+		Quaternionf prevConj = new Quaternionf();
+		Quaternionf dq = new Quaternionf();
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			p.vel.set(p.pos).sub(p.prevPos).mul(invH);
+
+			p.prevRot.conjugate(prevConj);
+			p.rot.mul(prevConj, dq);
+			if (dq.w < 0.0f) {
+				dq.set(-dq.x, -dq.y, -dq.z, -dq.w);
+			}
+			float vLen = (float) Math.sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
+			if (vLen > 1e-6f) {
+				float angle = 2.0f * (float) Math.atan2(vLen, Math.max(dq.w, 1e-6f));
+				float scale = (angle * invH) / vLen;
+				p.angVel.set(dq.x * scale, dq.y * scale, dq.z * scale);
+			} else {
+				p.angVel.zero();
+			}
+		}
+
+		// 4. Velocity-level joint angular damping + Coulomb contact friction / restitution
+		for (int j = 0; j < this.joints.size(); j++) {
+			this.joints.get(j).applyAngularDamping(h, muscleTone, this.config.jointAngularDamping());
+		}
+		this.contactSolver.solveContactVelocities(this.stepContacts, h, this.config);
+
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart part = this.parts.get(i);
+			float imp = part.lastImpactSpeed;
+			if (imp > this.maxRecentImpactSpeed) {
+				this.maxRecentImpactSpeed = imp;
+			}
+			if (part == this.rootPart || part.role == RigidBodyPart.PartRole.CORE) {
+				if (imp > this.maxCoreImpactSpeed) {
+					this.maxCoreImpactSpeed = imp;
+				}
+			} else if (imp > this.maxLimbImpactSpeed) {
+				this.maxLimbImpactSpeed = imp;
+				this.maxLimbImpactPos.set(part.pos);
+			}
+		}
+	}
+
+	private void solveSelfCollisions(float dt) {
+		int n = this.parts.size();
+		Vector3f a0 = new Vector3f(), a1 = new Vector3f(), b0 = new Vector3f(), b1 = new Vector3f();
+		Vector3f axisA = new Vector3f(), axisB = new Vector3f();
+		Vector3f cA = new Vector3f(), cB = new Vector3f(), diff = new Vector3f();
+
+		for (int i = 0; i < n; i++) {
+			RigidBodyPart pa = this.parts.get(i);
+			for (int j = i + 1; j < n; j++) {
+				RigidBodyPart pb = this.parts.get(j);
+				if (this.connectedPairs.contains(pairKey(pa.index, pb.index))) {
+					continue;
+				}
+				// Skip pairs that are far apart
+				float maxDist = pa.boundingRadius + pb.boundingRadius;
+				if (pa.pos.distanceSquared(pb.pos) > maxDist * maxDist) {
+					continue;
+				}
+
+				pa.rot.transform(pa.capsuleAxisLocal, axisA);
+				pb.rot.transform(pb.capsuleAxisLocal, axisB);
+				a0.set(pa.pos).fma(-pa.capsuleHalfLength, axisA);
+				a1.set(pa.pos).fma(pa.capsuleHalfLength, axisA);
+				b0.set(pb.pos).fma(-pb.capsuleHalfLength, axisB);
+				b1.set(pb.pos).fma(pb.capsuleHalfLength, axisB);
+
+				closestPointsOnSegments(a0, a1, b0, b1, cA, cB);
+				diff.set(cB).sub(cA);
+				float distSq = diff.lengthSquared();
+				float minSep = pa.capsuleRadius + pb.capsuleRadius;
+				if (distSq >= minSep * minSep || distSq < 1e-10f) {
+					continue;
+				}
+
+				float dist = (float) Math.sqrt(distSq);
+				float pen = (minSep - dist) * 0.5f;
+				diff.div(dist);
+				float invSum = pa.invMass + pb.invMass;
+				if (invSum < 1e-8f) {
+					continue;
+				}
+				float wA = pa.invMass / invSum;
+				float wB = pb.invMass / invSum;
+				pa.pos.fma(-pen * wA, diff);
+				pb.pos.fma(pen * wB, diff);
+			}
+		}
+	}
+
+	private void updateSleepState(float dt) {
+		float maxLinSq = 0.0f;
+		float maxAngSq = 0.0f;
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			maxLinSq = Math.max(maxLinSq, p.vel.lengthSquared());
+			maxAngSq = Math.max(maxAngSq, p.angVel.lengthSquared());
+		}
+
+		float linThresh = this.config.sleepLinearThreshold();
+		float angThresh = this.config.sleepAngularThreshold();
+		if (maxLinSq < linThresh * linThresh && maxAngSq < angThresh * angThresh && this.ageSeconds > 0.6f) {
+			this.sleepTimerSeconds += dt;
+			if (this.sleepTimerSeconds >= this.config.sleepDelaySeconds()) {
+				this.sleeping = true;
+				for (int i = 0; i < this.parts.size(); i++) {
+					RigidBodyPart p = this.parts.get(i);
+					p.vel.zero();
+					p.angVel.zero();
+					p.sleeping = true;
+				}
+			}
+		} else {
+			this.sleepTimerSeconds = 0.0f;
+		}
+	}
+
+	private static long pairKey(int a, int b) {
+		int lo = Math.min(a, b);
+		int hi = Math.max(a, b);
+		return (((long) lo) << 32) | (hi & 0xffffffffL);
+	}
+
+	private static void closestPointsOnSegments(
+		Vector3f p1, Vector3f q1, Vector3f p2, Vector3f q2, Vector3f outC1, Vector3f outC2
+	) {
+		Vector3f d1 = new Vector3f(q1).sub(p1);
+		Vector3f d2 = new Vector3f(q2).sub(p2);
+		Vector3f r = new Vector3f(p1).sub(p2);
+		float a = d1.dot(d1);
+		float e = d2.dot(d2);
+		float f = d2.dot(r);
+
+		float s, t;
+		if (a <= 1e-6f && e <= 1e-6f) {
+			outC1.set(p1);
+			outC2.set(p2);
+			return;
+		}
+		if (a <= 1e-6f) {
+			s = 0.0f;
+			t = Math.max(0.0f, Math.min(1.0f, f / e));
+		} else {
+			float c = d1.dot(r);
+			if (e <= 1e-6f) {
+				t = 0.0f;
+				s = Math.max(0.0f, Math.min(1.0f, -c / a));
+			} else {
+				float b = d1.dot(d2);
+				float denom = a * e - b * b;
+				s = denom != 0.0f ? Math.max(0.0f, Math.min(1.0f, (b * f - c * e) / denom)) : 0.0f;
+				t = (b * s + f) / e;
+				if (t < 0.0f) {
+					t = 0.0f;
+					s = Math.max(0.0f, Math.min(1.0f, -c / a));
+				} else if (t > 1.0f) {
+					t = 1.0f;
+					s = Math.max(0.0f, Math.min(1.0f, (b - c) / a));
+				}
+			}
+		}
+
+		outC1.set(p1).fma(s, d1);
+		outC2.set(p2).fma(t, d2);
+	}
+}

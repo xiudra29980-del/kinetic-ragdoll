@@ -1,0 +1,34 @@
+{
+	"schemaVersion": 1,
+	"id": "kinetic_ragdoll",
+	"version": "${version}",
+	"name": "Kinetic Ragdoll",
+	"description": "Replaces NPC death animations with heavy Source-Engine and Euphoria-inspired articulated ragdoll physics, featuring toggleable combat/explosion blood mist, dynamic spreading blood pools, live & corpse arrow sticking, weapon disarming, species-accurate gibbing, and weighted impact audio.",
+	"authors": [
+		"Xiudra"
+	],
+	"contact": {},
+	"license": "GPL-3.0-only",
+	"icon": "assets/kinetic_ragdoll/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"main": [
+			"com.kineticragdoll.KineticRagdollMod"
+		],
+		"client": [
+			"com.kineticragdoll.client.KineticRagdollClient"
+		]
+	},
+	"mixins": [
+		{
+			"config": "kinetic_ragdoll.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.18.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": ">=0.141.1"
+	}
+}

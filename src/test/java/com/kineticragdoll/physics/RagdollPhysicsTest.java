@@ -1,0 +1,404 @@
+package com.kineticragdoll.physics;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.List;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+import org.junit.jupiter.api.Test;
+
+class RagdollPhysicsTest {
+	private static RagdollSimulation buildHumanoid(PhysicsConfig config, float startY) {
+		RagdollSimulation sim = new RagdollSimulation(config);
+
+		RigidBodyPart body = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, startY + 1.125f, 0.0f), new Quaternionf(),
+			new Vector3f(0.25f, 0.375f, 0.125f), new Vector3f(0.0f, 0.375f, 0.0f), 32.0f
+		);
+		RigidBodyPart head = new RigidBodyPart(
+			1, "head", RigidBodyPart.PartRole.HEAD,
+			new Vector3f(0.0f, startY + 1.75f, 0.0f), new Quaternionf(),
+			new Vector3f(0.25f, 0.25f, 0.25f), new Vector3f(0.0f, -0.25f, 0.0f), 9.0f
+		);
+		RigidBodyPart rightArm = new RigidBodyPart(
+			2, "right_arm", RigidBodyPart.PartRole.ARM,
+			new Vector3f(-0.375f, startY + 1.125f, 0.0f), new Quaternionf(),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0625f, 0.25f, 0.0f), 6.5f
+		);
+		RigidBodyPart leftArm = new RigidBodyPart(
+			3, "left_arm", RigidBodyPart.PartRole.ARM,
+			new Vector3f(0.375f, startY + 1.125f, 0.0f), new Quaternionf(),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(-0.0625f, 0.25f, 0.0f), 6.5f
+		);
+		RigidBodyPart rightLeg = new RigidBodyPart(
+			4, "right_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(-0.119f, startY + 0.375f, 0.0f), new Quaternionf(),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, 0.375f, 0.0f), 10.5f
+		);
+		RigidBodyPart leftLeg = new RigidBodyPart(
+			5, "left_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(0.119f, startY + 0.375f, 0.0f), new Quaternionf(),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, 0.375f, 0.0f), 10.5f
+		);
+
+		sim.addPart(body, true);
+		sim.addPart(head, false);
+		sim.addPart(rightArm, false);
+		sim.addPart(leftArm, false);
+		sim.addPart(rightLeg, false);
+		sim.addPart(leftLeg, false);
+
+		// Neck
+		sim.addJoint(new RagdollJoint(
+			body, head,
+			new Vector3f(0.0f, startY + 1.50f, 0.0f),
+			new Vector3f(0.0f, 1.0f, 0.0f),
+			-0.65f, 0.75f, -0.55f, 0.55f, -0.75f, 0.75f, 0.90f, 0.90f
+		));
+		// Shoulders
+		sim.addJoint(new RagdollJoint(
+			body, rightArm,
+			new Vector3f(-0.3125f, startY + 1.375f, 0.0f),
+			new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.85f, 0.85f, -1.75f, 0.45f, -0.80f, 0.80f, 0.55f, 0.85f
+		));
+		sim.addJoint(new RagdollJoint(
+			body, leftArm,
+			new Vector3f(0.3125f, startY + 1.375f, 0.0f),
+			new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.85f, 0.85f, -0.45f, 1.75f, -0.80f, 0.80f, 0.55f, 0.85f
+		));
+		// Hips
+		sim.addJoint(new RagdollJoint(
+			body, rightLeg,
+			new Vector3f(-0.119f, startY + 0.75f, 0.0f),
+			new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.45f, 0.45f, -0.65f, 0.25f, -0.38f, 0.38f, 0.70f, 0.95f
+		));
+		sim.addJoint(new RagdollJoint(
+			body, leftLeg,
+			new Vector3f(0.119f, startY + 0.75f, 0.0f),
+			new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.45f, 0.45f, -0.25f, 0.65f, -0.38f, 0.38f, 0.70f, 0.95f
+		));
+		return sim;
+	}
+
+	private static WorldCollider flatFloor(float friction) {
+		return (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY < 0.0 && maxY > -1.0) {
+				out.add(new WorldCollider.ColliderBox(-100.0, -1.0, -100.0, 100.0, 0.0, 100.0, friction));
+			}
+		};
+	}
+
+	@Test
+	void heavyCollapseSettlesCleanlyWithoutStretchOrNaN() {
+		RagdollSimulation sim = buildHumanoid(PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE), 0.0f);
+		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.0f, 1.0f), 0.85f, false, 42L);
+		sim.applyImpulseAtPoint(new Vector3f(0.0f, 1.75f, -0.1f), new Vector3f(25.0f, 15.0f, 180.0f), 0.55f);
+
+		assertTrue(sim.getCurrentMuscleTone() > 0.5f, "Initial Euphoria muscle tone should be active");
+
+		WorldCollider floor = flatFloor(0.6f);
+		for (int i = 0; i < 240; i++) { // 4 seconds at 60 FPS
+			sim.step(1.0f / 60.0f, floor);
+		}
+
+		assertTrue(sim.getCurrentMuscleTone() < 0.02f, "Euphoria muscle tone should decay after collapse");
+		assertTrue(sim.isSleeping(), "Corpse should settle and sleep cleanly on flat floor");
+
+		for (RigidBodyPart part : sim.getParts()) {
+			assertTrue(Float.isFinite(part.pos.x) && Float.isFinite(part.pos.y) && Float.isFinite(part.pos.z));
+			assertTrue(Float.isFinite(part.rot.w));
+			assertTrue(part.pos.y > -0.15f && part.pos.y < 1.0f,
+				"Part " + part.name + " should rest on floor, was y=" + part.pos.y);
+		}
+
+		for (RagdollJoint joint : sim.getJoints()) {
+			Vector3f pA = joint.parent.rot.transform(joint.anchorLocalParent, new Vector3f()).add(joint.parent.pos);
+			Vector3f pB = joint.child.rot.transform(joint.anchorLocalChild, new Vector3f()).add(joint.child.pos);
+			float anchorError = pA.distance(pB);
+			assertTrue(anchorError < 0.04f, "Joint " + joint.child.name + " stretched by " + anchorError);
+		}
+	}
+
+	@Test
+	void explosionImpulseThrowsRagdollAndMaintainsJointIntegrity() {
+		RagdollSimulation sim = buildHumanoid(PhysicsConfig.fromPreset(PhysicsConfig.Preset.SOURCE_HEAVY), 0.0f);
+		sim.configureEuphoriaReflex(new Vector3f(1.0f, 0.5f, 0.0f), 0.5f, true, 99L);
+		sim.applyRadialExplosion(new Vector3f(-1.5f, 0.3f, 0.0f), 6.0f, 18.0f, 99L);
+
+		WorldCollider floor = flatFloor(0.6f);
+		for (int i = 0; i < 300; i++) {
+			sim.step(1.0f / 60.0f, floor);
+		}
+
+		assertTrue(sim.getRootPart().pos.x > 0.8f, "Blast should launch ragdoll away from explosion center");
+		for (RagdollJoint joint : sim.getJoints()) {
+			Vector3f pA = joint.parent.rot.transform(joint.anchorLocalParent, new Vector3f()).add(joint.parent.pos);
+			Vector3f pB = joint.child.rot.transform(joint.anchorLocalChild, new Vector3f()).add(joint.child.pos);
+			assertTrue(pA.distance(pB) < 0.05f, "Joint must remain intact even after explosion");
+		}
+	}
+
+	@Test
+	void iceSurfaceProducesMoreSlidingThanStone() {
+		RagdollSimulation stoneSim = buildHumanoid(PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE), 0.0f);
+		RagdollSimulation iceSim = buildHumanoid(PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE), 0.0f);
+
+		Vector3f push = new Vector3f(180.0f, 10.0f, 0.0f);
+		stoneSim.applyImpulseAtPoint(new Vector3f(0.0f, 1.1f, 0.0f), push, 0.9f);
+		iceSim.applyImpulseAtPoint(new Vector3f(0.0f, 1.1f, 0.0f), push, 0.9f);
+
+		WorldCollider stone = flatFloor(0.6f);
+		WorldCollider ice = flatFloor(0.98f);
+		for (int i = 0; i < 180; i++) {
+			stoneSim.step(1.0f / 60.0f, stone);
+			iceSim.step(1.0f / 60.0f, ice);
+		}
+
+		assertTrue(iceSim.getRootPart().pos.x > stoneSim.getRootPart().pos.x + 0.5f,
+			"Ice slide distance (" + iceSim.getRootPart().pos.x + ") should exceed stone (" + stoneSim.getRootPart().pos.x + ")");
+	}
+
+	@Test
+	void removingFloorWakesSleepingCorpse() {
+		RagdollSimulation sim = buildHumanoid(PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE), 0.0f);
+		sim.applyImpulseAtPoint(new Vector3f(0.0f, 1.5f, 0.0f), new Vector3f(0.0f, 0.0f, 40.0f), 0.6f);
+
+		WorldCollider floor = flatFloor(0.6f);
+		for (int i = 0; i < 240; i++) {
+			sim.step(1.0f / 60.0f, floor);
+		}
+		assertTrue(sim.isSleeping());
+		float restingY = sim.getRootPart().pos.y;
+
+		WorldCollider emptyAir = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {};
+		for (int i = 0; i < 30; i++) {
+			sim.step(1.0f / 60.0f, emptyAir);
+		}
+		assertFalse(sim.isSleeping());
+		assertTrue(sim.getRootPart().pos.y < restingY - 1.0f, "Corpse should fall when floor disappears");
+	}
+
+	@Test
+	void renderCoordinateRoundTripPreservesExactWorldPose() {
+		float scale = 0.9375f; // e.g. Villager renderer scale
+		float bodyRotDeg = 47.0f;
+		Vector3f entityOrigin = new Vector3f(12.5f, 64.0f, -8.25f);
+
+		org.joml.Matrix4f renderBase = new org.joml.Matrix4f()
+			.scale(scale, scale, scale)
+			.scale(-1.0f, -1.0f, 1.0f)
+			.translate(0.0f, -1.501f, 0.0f);
+		org.joml.Matrix4f renderBaseInv = new org.joml.Matrix4f(renderBase).invert();
+
+		org.joml.Matrix4f spawnMat = new org.joml.Matrix4f()
+			.scale(scale, scale, scale)
+			.rotateY((float) Math.toRadians(180.0f - bodyRotDeg))
+			.scale(-1.0f, -1.0f, 1.0f)
+			.translate(0.0f, -1.501f, 0.0f);
+
+		// Simulated arm part in model space: offset (-5, 2, 0) px with rotation
+		org.joml.Matrix4f partModelMat = new org.joml.Matrix4f()
+			.translate(-5.0f / 16.0f, 2.0f / 16.0f, 0.0f)
+			.rotateZYX(0.15f, -0.35f, -0.60f);
+
+		org.joml.Matrix4f worldMat = new org.joml.Matrix4f(spawnMat).mul(partModelMat);
+		Vector3f pivotWorld = worldMat.getTranslation(new Vector3f()).add(entityOrigin);
+		org.joml.Matrix3f rot3 = new org.joml.Matrix3f();
+		worldMat.get3x3(rot3);
+		rot3.m00 /= scale; rot3.m01 /= scale; rot3.m02 /= scale;
+		rot3.m10 /= scale; rot3.m11 /= scale; rot3.m12 /= scale;
+		rot3.m20 /= scale; rot3.m21 /= scale; rot3.m22 /= scale;
+		Quaternionf rotWorld = rot3.getNormalizedRotation(new Quaternionf()).normalize();
+
+		// Recover model-space pivot & rotation using renderBaseInv + RotZ(180)
+		Vector3f rel = new Vector3f(pivotWorld).sub(entityOrigin);
+		Vector3f recoveredPx = renderBaseInv.transformPosition(rel, new Vector3f()).mul(16.0f);
+		Quaternionf recoveredRot = new Quaternionf(0.0f, 0.0f, 1.0f, 0.0f).mul(rotWorld).normalize();
+		Vector3f euler = recoveredRot.getEulerAnglesZYX(new Vector3f());
+
+		org.joml.Matrix4f renderedWorld = new org.joml.Matrix4f(renderBase)
+			.translate(recoveredPx.x / 16.0f, recoveredPx.y / 16.0f, recoveredPx.z / 16.0f)
+			.rotateZYX(euler.z, euler.y, euler.x);
+
+		// Verify a sample vertex on the arm lands at the exact same world coordinates
+		Vector3f expectedPoint = worldMat.transformPosition(new Vector3f(-0.1f, 0.6f, 0.05f), new Vector3f()).add(entityOrigin);
+		Vector3f actualPoint = renderedWorld.transformPosition(new Vector3f(-0.1f, 0.6f, 0.05f), new Vector3f()).add(entityOrigin);
+		assertEquals(0.0f, expectedPoint.distance(actualPoint), 1e-4f);
+	}
+
+	@Test
+	void bloodPoolClipsToCliffEdgesAndStairRisers() {
+		// Single ledge block [0..1] x [0..1], void at x > 1, plus upper stair step [0..0.5] x [1..1.5] x [0..1]
+		List<WorldCollider.ColliderBox> boxes = List.of(
+			new WorldCollider.ColliderBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.6f),
+			new WorldCollider.ColliderBox(0.0, 1.0, 0.0, 0.5, 1.5, 1.0, 0.6f)
+		);
+
+		List<BloodPoolClipper.ClippedPatch> patches = new java.util.ArrayList<>();
+		// Pool centered at x=0.8, y=1.0, z=0.5 with radius 0.6 (overhangs cliff x>1 and overlaps stair riser x<0.5)
+		BloodPoolClipper.clipPoolToColliders(0.8, 1.0, 0.5, 0.6f, boxes, patches);
+
+		assertFalse(patches.isEmpty());
+		for (BloodPoolClipper.ClippedPatch p : patches) {
+			assertTrue(p.minX() >= 0.5f - 1e-4f, "Patch must not extend under upper stair step: " + p);
+			assertTrue(p.maxX() <= 1.0f + 1e-4f, "Patch must not overhang cliff edge into air: " + p);
+			assertTrue(p.u0() >= 0.0f && p.u1() <= 1.0f && p.v0() >= 0.0f && p.v1() <= 1.0f);
+		}
+	}
+
+	@Test
+	void spiderTightLegClusterSettlesCleanlyWithoutSelfCollisionJitter() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+
+		// Mirror SpiderModel: body0 (head-thorax), body1 (abdomen), head, and 8 closely packed legs 1px (0.0625m) apart
+		RigidBodyPart body0 = new RigidBodyPart(
+			0, "body0", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 0.50f, 0.0f), new Quaternionf(),
+			new Vector3f(0.1875f, 0.1875f, 0.1875f), new Vector3f(0.0f, 0.0f, 0.0f), 16.0f
+		);
+		RigidBodyPart body1 = new RigidBodyPart(
+			1, "body1", RigidBodyPart.PartRole.APPENDAGE,
+			new Vector3f(0.0f, 0.50f, 0.55f), new Quaternionf(),
+			new Vector3f(0.3125f, 0.25f, 0.375f), new Vector3f(0.0f, 0.0f, -0.375f), 10.0f
+		);
+		sim.addPart(body0, true);
+		sim.addPart(body1, false);
+		sim.addJoint(new RagdollJoint(
+			body0, body1, new Vector3f(0.0f, 0.50f, 0.175f), new Vector3f(0.0f, 0.0f, 1.0f),
+			-0.38f, 0.45f, -0.38f, 0.38f, -0.25f, 0.25f, 1.35f, 1.12f
+		));
+
+		int nextIdx = 2;
+		float[] legZs = {-0.125f, -0.0625f, 0.0f, 0.0625f};
+		for (int side = -1; side <= 1; side += 2) {
+			for (int k = 0; k < legZs.length; k++) {
+				String name = (side < 0 ? "right_" : "left_") + "leg" + k;
+				float anchorX = side * 0.25f;
+				float legX = anchorX + side * 0.45f;
+				float legZ = legZs[k];
+				RigidBodyPart leg = new RigidBodyPart(
+					nextIdx++, name, RigidBodyPart.PartRole.LEG,
+					new Vector3f(legX, 0.45f, legZ), new Quaternionf(),
+					new Vector3f(0.50f, 0.0625f, 0.0625f), new Vector3f(-side * 0.45f, 0.0f, 0.0f), 3.0f
+				);
+				sim.addPart(leg, false);
+				sim.addJoint(new RagdollJoint(
+					body0, leg, new Vector3f(anchorX, 0.45f, legZ), new Vector3f(side, -0.2f, 0.0f).normalize(),
+					-0.72f, 0.72f, -0.65f, 0.65f, -0.28f, 0.28f, 0.78f, 1.15f
+				));
+			}
+		}
+
+		List<RigidBodyPart> parts = sim.getParts();
+		for (int i = 0; i < parts.size(); i++) {
+			for (int j = i + 1; j < parts.size(); j++) {
+				if (parts.get(i).role == RigidBodyPart.PartRole.LEG && parts.get(j).role == RigidBodyPart.PartRole.LEG) {
+					sim.ignoreSelfCollision(parts.get(i).index, parts.get(j).index);
+				}
+			}
+		}
+		sim.finalizeRestPose();
+		sim.setInitialVelocity(new Vector3f(2.0f, 0.6f, 0.5f));
+
+		WorldCollider flatFloor = (minX, minY, minZ, maxX, maxY, maxZ, out) ->
+			out.add(new WorldCollider.ColliderBox(-20.0, -1.0, -20.0, 20.0, 0.0, 20.0, 0.6f));
+
+		// Simulate 2.2 seconds and assert angular speeds damp down smoothly instead of jittering continuously
+		for (int f = 0; f < 132; f++) {
+			sim.step(1.0f / 60.0f, flatFloor);
+		}
+		float maxPostSettleAngSpeed = 0.0f;
+		for (int i = 0; i < parts.size(); i++) {
+			maxPostSettleAngSpeed = Math.max(maxPostSettleAngSpeed, parts.get(i).angVel.length());
+		}
+		assertTrue(maxPostSettleAngSpeed < 0.75f, "Spider rig must settle smoothly without leg jitter, got angVel=" + maxPostSettleAngSpeed);
+	}
+
+	@Test
+	void liveArrowBonePoseTransfersExactlyIntoRigidBodyLocalFrame() {
+		// Simulate a rotated zombie head while alive (head rotated +0.42 rad yaw, -0.25 rad pitch, body yaw 75 deg)
+		Vector3f entityOrigin = new Vector3f(-4.5f, 64.0f, 18.25f);
+		float bodyRotDeg = 75.0f;
+		org.joml.Matrix4f headPartToEntity = new org.joml.Matrix4f()
+			.rotateY((float) Math.toRadians(180.0f - bodyRotDeg))
+			.scale(-1.0f, -1.0f, 1.0f)
+			.translate(0.0f, -1.501f, 0.0f)
+			.translate(0.0f, 0.0f, 0.0f)
+			.rotateZYX(0.0f, 0.42f, -0.25f);
+
+		// Cube bounds of head: [-0.25..0.25] x [-0.50..0.00] y x [-0.25..0.25] z in head unscaled block space
+		Vector3f comLocal = new Vector3f(0.0f, -0.25f, 0.0f);
+		Vector3f halfExtents = new Vector3f(0.25f, 0.25f, 0.25f);
+
+		Vector3f boundLocalBlocks = new Vector3f(0.08f, -0.20f, -0.21f);
+		Vector3f boundLocalDir = new Vector3f(0.05f, -0.10f, 1.0f).normalize();
+
+		// Extract RigidBodyPart at moment of death from headPartToEntity
+		Vector3f pivotWorld = headPartToEntity.transformPosition(new Vector3f(0.0f, 0.0f, 0.0f), new Vector3f()).add(entityOrigin);
+		org.joml.Matrix3f rotMat = new org.joml.Matrix3f();
+		headPartToEntity.get3x3(rotMat);
+		Quaternionf rotWorld = rotMat.getNormalizedRotation(new Quaternionf()).normalize();
+		Vector3f comWorld = rotWorld.transform(comLocal, new Vector3f()).add(pivotWorld);
+		RigidBodyPart corpseHead = new RigidBodyPart(
+			1, "head", RigidBodyPart.PartRole.HEAD,
+			comWorld, rotWorld, halfExtents, new Vector3f(comLocal).negate(), 9.0f
+		);
+
+		// Transfer arrow world pos/dir at death into RigidBodyPart local frame (matching LiveArrowTracker.transferToCorpse)
+		Vector3f deathWorldPos = headPartToEntity.transformPosition(boundLocalBlocks, new Vector3f()).add(entityOrigin);
+		Vector3f deathWorldDir = headPartToEntity.transformDirection(boundLocalDir, new Vector3f()).normalize();
+		Vector3f corpseLocalOffset = corpseHead.rot.transformInverse(new Vector3f(deathWorldPos).sub(corpseHead.pos), new Vector3f());
+		Vector3f corpseLocalDir = corpseHead.rot.transformInverse(deathWorldDir, new Vector3f()).normalize();
+
+		// Apply a 3D ragdoll tumble rotation and verify reconstructed world arrow matches RigidBodyPart tumble
+		corpseHead.rot.rotateXYZ(0.95f, -0.60f, 1.25f).normalize();
+		corpseHead.pos.add(1.4f, -0.8f, 0.7f);
+
+		Vector3f tumbledFromBoneLocal = corpseHead.rot.transform(new Vector3f(boundLocalBlocks).sub(comLocal), new Vector3f()).add(corpseHead.pos);
+		Vector3f tumbledFromTransfer = corpseHead.rot.transform(corpseLocalOffset, new Vector3f()).add(corpseHead.pos);
+		assertEquals(0.0f, tumbledFromBoneLocal.distance(tumbledFromTransfer), 1e-4f);
+
+		Vector3f dirFromTransfer = corpseHead.rot.transform(corpseLocalDir, new Vector3f()).normalize();
+		assertTrue(dirFromTransfer.dot(corpseHead.rot.transform(boundLocalDir, new Vector3f()).normalize()) > 0.9999f);
+	}
+
+	@Test
+	void coreAndLimbImpactsReportSeparateSoundChannels() {
+		RagdollSimulation sim = buildHumanoid(PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE), 0.25f);
+		sim.applyImpulseAtPoint(new Vector3f(0.0f, 1.85f, 0.0f), new Vector3f(24.0f, -10.0f, 135.0f), 0.55f);
+
+		WorldCollider floor = flatFloor(0.65f);
+		float maxCoreSpeed = 0.0f;
+		float maxLimbSpeed = 0.0f;
+		Vector3f recordedLimbPos = new Vector3f();
+		Vector3f scratchPos = new Vector3f();
+
+		for (int i = 0; i < 120; i++) {
+			sim.step(1.0f / 60.0f, floor);
+			float core = sim.consumeCoreImpactSpeed();
+			float limb = sim.consumeLimbImpact(scratchPos);
+			assertEquals(0.0f, sim.consumeCoreImpactSpeed(), 1e-6f);
+			assertEquals(0.0f, sim.consumeLimbImpact(new Vector3f()), 1e-6f);
+
+			if (core > maxCoreSpeed) {
+				maxCoreSpeed = core;
+			}
+			if (limb > maxLimbSpeed) {
+				maxLimbSpeed = limb;
+				recordedLimbPos.set(scratchPos);
+			}
+		}
+
+		assertTrue(maxCoreSpeed > 1.0f, "Expected strong torso core impact speed, got " + maxCoreSpeed);
+		assertTrue(maxLimbSpeed > 1.0f, "Expected secondary limb impact speed, got " + maxLimbSpeed);
+		assertTrue(Float.isFinite(recordedLimbPos.x) && Float.isFinite(recordedLimbPos.y) && Float.isFinite(recordedLimbPos.z));
+		assertTrue(recordedLimbPos.y >= -0.35f && recordedLimbPos.y < 1.5f,
+			"Limb impact should happen near ground plane, got y=" + recordedLimbPos.y);
+	}
+}

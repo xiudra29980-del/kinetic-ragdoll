@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to **Kinetic Ragdoll** are documented in this file.
+
+## [1.3.0] - 2026-12-23
+### Added
+- **Species-Accurate Gibbing (`GibProfile`)**: Replaced generic meat drops with species-specific chunks—Creepers shatter into Creeper heads, TNT, redstone, and gunpowder (no meat/blood); Slimes/Magma Cubes burst into slime blocks/balls or magma blocks/cream/blaze powder; Zombies & Undead drop only rotten flesh and bones; Villagers and farm animals drop matching meat cuts; plus custom fragments for Warden, Spiders, and Ender mobs.
+- **Cinematic Explosion Blood Mist**: Close-range explosion gibbing on fleshy mobs spawns two billowing crimson vapor layers alongside dense liquid droplet sprays synced with blast smoke expansion and fadeout.
+- **Layered Source-Engine Impact & Rolling Audio**: Separated torso core impacts (`PACKED_MUD_FALL` + `PLAYER_BIG_FALL` + armor rattle) from positional secondary limb slaps (`PLAYER_SMALL_FALL` + `PACKED_MUD_HIT`), plus metallic, skeletal, and slime surface impact variants.
+- **Full Localization & Licensing**: Added `en_us.json` and `zh_cn.json` translations for `/ragdoll` command feedback and Mod Menu metadata; unified project license under `GPL-3.0-only` attributed to **Xiudra**.
+
+### Fixed
+- **Slime & Magma Cube Corpse Black-Box Jitter**: Unified facial cubes (`right_eye`, `left_eye`, `mouth`) and cube slices into the single core jelly rigid body with outer shell bounds compensation so cubes no longer detach and jitter on death.
+- **Trident False Arrow Sticking**: Excluded `ThrownTrident` (`extends AbstractArrow`) from live & corpse stuck-arrow tracking.
+
+## [1.2.1] - 2026-12-22
+- Live arrow sticking onto living mob limbs with exact bone-pose transfer onto ragdoll corpses and severed limbs.
+- Suppressed vanilla dying red-tilt frame and entity shadow on close-range instant explosion gibbing.
+
+## [1.2.0] - 2026-12-22
+- Combat hit blood mist & droplets on living mobs; 80% chance held-weapon disarming with drop deduplication.
+- Toggleable Half-Life style gibbing (explosion proximity + melee bashing), spider leg cluster anti-jitter sleep/mass tuning, and corpse/severed-limb arrow attachment.
+
+## [1.1.0] - 2026-12-22
+- GTA IV-inspired blood mist & droplet particles and surface-clipped spreading ground blood pools with realistic per-species fluid colors.
+
+## [1.0.0] - 2026-12-22
+- Initial release: custom OBB-AABB + swing-twist articulated physics engine, Euphoria initial muscle tone, stair/slab/water response, presets, and `/ragdoll` command suite.
