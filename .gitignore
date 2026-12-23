@@ -28,9 +28,11 @@ bin/
 
 *.DS_Store
 
-# local archives & generated docs
+# local archives, generated docs & python cache
 backups/
 *.docx
+__pycache__/
+*.pyc
 
 # fabric
 
