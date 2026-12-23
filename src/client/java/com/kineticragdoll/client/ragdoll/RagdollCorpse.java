@@ -39,6 +39,13 @@ import org.joml.Vector3f;
  * its articulated RagdollSimulation, expanding ground blood pools, and stuck arrows.
  */
 public final class RagdollCorpse {
+	public enum ArmorAudioStyle {
+		NONE,
+		LEATHER,
+		CHAIN,
+		PLATE
+	}
+
 	public final int entityId;
 	public final LivingEntity entity;
 	public final RagdollSimulation simulation;
@@ -50,6 +57,8 @@ public final class RagdollCorpse {
 	public final boolean isWitherSkeleton;
 	public final boolean isSlime;
 	public final boolean hasArmor;
+	public final ArmorAudioStyle armorAudioStyle;
+	public final float armorCoverage;
 	public final float basePitch;
 	public final @Nullable RenderType baseRenderType;
 	public final int baseTintColor;
@@ -86,7 +95,8 @@ public final class RagdollCorpse {
 		boolean isSkeletal,
 		boolean isWitherSkeleton,
 		boolean isSlime,
-		boolean hasArmor,
+		ArmorAudioStyle armorAudioStyle,
+		float armorCoverage,
 		float basePitch,
 		@Nullable RenderType baseRenderType,
 		int baseTintColor,
@@ -104,7 +114,9 @@ public final class RagdollCorpse {
 		this.isSkeletal = isSkeletal;
 		this.isWitherSkeleton = isWitherSkeleton;
 		this.isSlime = isSlime;
-		this.hasArmor = hasArmor;
+		this.armorAudioStyle = armorAudioStyle != null ? armorAudioStyle : ArmorAudioStyle.NONE;
+		this.armorCoverage = Math.max(0.0f, Math.min(1.0f, armorCoverage));
+		this.hasArmor = this.armorAudioStyle != ArmorAudioStyle.NONE && this.armorCoverage > 0.0f;
 		this.basePitch = basePitch;
 		this.baseRenderType = baseRenderType;
 		this.baseTintColor = baseTintColor;
@@ -233,11 +245,12 @@ public final class RagdollCorpse {
 	}
 
 	public float evaluateLimbImpactSoundStrength(float impactSpeed) {
-		if (impactSpeed < 1.65f || this.limbSoundCooldownSeconds > 0.0f) {
+		float threshold = (this.armorAudioStyle == ArmorAudioStyle.PLATE && this.armorCoverage >= 0.35f) ? 1.38f : 1.65f;
+		if (impactSpeed < threshold || this.limbSoundCooldownSeconds > 0.0f) {
 			return 0.0f;
 		}
-		this.limbSoundCooldownSeconds = 0.13f;
-		return Math.min(1.0f, (impactSpeed - 1.65f) / 7.5f);
+		this.limbSoundCooldownSeconds = this.armorAudioStyle == ArmorAudioStyle.PLATE ? 0.11f : 0.13f;
+		return Math.min(1.0f, (impactSpeed - threshold) / 7.2f);
 	}
 
 	public boolean shouldEmitImpactBlood(float impactSpeed) {

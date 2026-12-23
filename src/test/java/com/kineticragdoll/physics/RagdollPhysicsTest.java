@@ -485,4 +485,70 @@ class RagdollPhysicsTest {
 			}
 		}
 	}
+
+	@Test
+	void bipedHipConstraintsPreventLegSplitsUnderFloorAndBlastImpacts() {
+		// Mirror Minecraft's EntityModel -> World transform (scale(-1,-1,1)) from ModelRigExtractor
+		Quaternionf mcRot = new Quaternionf().rotationZ((float) Math.PI);
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+
+		float startY = 0.25f;
+		RigidBodyPart body = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, startY + 1.125f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.25f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 32.0f
+		);
+		// Model +X is left_leg -> rotated by mcRot(Z 180 deg) places left_leg at world -0.119
+		RigidBodyPart leftLeg = new RigidBodyPart(
+			1, "left_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(-0.119f, startY + 0.375f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 10.5f
+		);
+		RigidBodyPart rightLeg = new RigidBodyPart(
+			2, "right_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(0.119f, startY + 0.375f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 10.5f
+		);
+
+		sim.addPart(body, true);
+		sim.addPart(leftLeg, false);
+		sim.addPart(rightLeg, false);
+		sim.addJoint(new RagdollJoint(
+			body, leftLeg, new Vector3f(-0.119f, startY + 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.40f, 0.36f, -0.18f, 0.06f, -0.16f, 0.16f, 1.25f, 1.18f
+		));
+		sim.addJoint(new RagdollJoint(
+			body, rightLeg, new Vector3f(0.119f, startY + 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.40f, 0.36f, -0.06f, 0.18f, -0.16f, 0.16f, 1.25f, 1.18f
+		));
+		sim.finalizeRestPose();
+		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.0f, 1.0f), 0.55f, true, 77L);
+
+		// Drive torso down + apply aggressive outward split forces on both ankles
+		body.vel.set(0.0f, -5.5f, 2.5f);
+		leftLeg.angVel.set(0.0f, 0.0f, -14.0f);
+		rightLeg.angVel.set(0.0f, 0.0f, 14.0f);
+
+		WorldCollider floor = flatFloor(0.6f);
+		float maxObservedSpreadRad = 0.0f;
+		Vector3f dirLeft = new Vector3f();
+		Vector3f dirRight = new Vector3f();
+		for (int i = 0; i < 180; i++) {
+			sim.step(1.0f / 60.0f, floor);
+			leftLeg.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), dirLeft).normalize();
+			rightLeg.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), dirRight).normalize();
+			float dot = Math.max(-1.0f, Math.min(1.0f, dirLeft.dot(dirRight)));
+			float spread = (float) Math.acos(dot);
+			if (spread > maxObservedSpreadRad) {
+				maxObservedSpreadRad = spread;
+			}
+		}
+
+		assertTrue(maxObservedSpreadRad < 0.52f,
+			"Zombie legs must never split apart laterally; max spread rad=" + maxObservedSpreadRad);
+		float restingSpread = (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, dirLeft.dot(dirRight))));
+		assertTrue(restingSpread < 0.44f,
+			"Resting leg spread must remain anatomically compact, got rad=" + restingSpread);
+	}
 }

@@ -292,7 +292,7 @@ public final class RagdollSimulation {
 					float flare = (joint.child.name.contains("left") ? -1.0f : 1.0f) * (0.45f + 0.25f * rng.nextFloat());
 					joint.reflexBias.rotateXYZ(-0.35f, 0.0f, flare);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(0.25f, 0.0f, (rng.nextFloat() - 0.5f) * 0.35f);
+					joint.reflexBias.rotateXYZ(0.25f, 0.0f, (rng.nextFloat() - 0.5f) * 0.06f);
 				}
 				continue;
 			}
@@ -306,7 +306,7 @@ public final class RagdollSimulation {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
 					joint.reflexBias.rotateXYZ(-0.45f, 0.0f, sign * 0.38f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(0.32f + 0.12f * rng.nextFloat(), 0.0f, sideSign * 0.10f);
+					joint.reflexBias.rotateXYZ(0.32f + 0.12f * rng.nextFloat(), 0.0f, sideSign * 0.04f);
 				}
 			} else if (hitHeightRatio >= 0.38f) {
 				// Body / chest shot: hunch forward toward impact, arms curl inward slightly, legs give out
@@ -316,14 +316,14 @@ public final class RagdollSimulation {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
 					joint.reflexBias.rotateXYZ(-0.55f, sign * 0.28f, -sign * 0.15f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(0.38f, 0.0f, 0.08f * (rng.nextFloat() - 0.5f));
+					joint.reflexBias.rotateXYZ(0.38f, 0.0f, 0.04f * (rng.nextFloat() - 0.5f));
 				}
 			} else {
 				// Low hit / slump: head droops, legs buckle unevenly
 				if (role == RigidBodyPart.PartRole.HEAD) {
 					joint.reflexBias.rotateXYZ(0.42f, 0.0f, sideSign * 0.20f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(0.45f, 0.0f, sideSign * 0.16f);
+					joint.reflexBias.rotateXYZ(0.45f, 0.0f, sideSign * 0.04f);
 				} else if (role == RigidBodyPart.PartRole.ARM) {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
 					joint.reflexBias.rotateXYZ(-0.20f, 0.0f, sign * 0.18f);
@@ -485,10 +485,10 @@ public final class RagdollSimulation {
 		this.stepContacts.clear();
 		int iters = this.config.solverIterations();
 		for (int iter = 0; iter < iters; iter++) {
+			solveSelfCollisions(h);
 			for (int j = 0; j < this.joints.size(); j++) {
 				this.joints.get(j).solvePositionAndAngles(h, muscleTone, this.config.residualJointStiffness());
 			}
-			solveSelfCollisions(h);
 			boolean record = (iter == 0);
 			for (int i = 0; i < this.parts.size(); i++) {
 				this.contactSolver.solvePartCollisions(this.parts.get(i), this.cachedColliders, h, this.stepContacts, record);
