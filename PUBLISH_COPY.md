@@ -62,7 +62,10 @@
 * Multi-part rigid body simulation (`HEAD`, `CORE`, `ARM`, `LEG`) connected with anatomical swing-twist joint limits built dynamically from each mob's live render pose.
 * **Initial Dying Muscle Tone**: Inspired by classic *Euphoria* and *Source Engine* ragdolls, corpses retain brief decaying muscular resistance (`0.65s` default) before collapsing naturally.
 * **Locational Torque & Blast Impulse**: Headshots snap the head and upper torso back; sprints, falls, and explosions carry genuine momentum into tumbling collisions.
-* **Real Terrain Response**: Corpses fold cleanly over stairs, slabs, ledges, and fences, slide farther on ice than stone, float in water currents, and wake back up if the blocks beneath them are mined away.
+* **Real Terrain Response & Water Floating**: Corpses fold cleanly over stairs, slabs, fences, and ledges, slide farther on ice than stone, and react dynamically to water—splashing on entry, floating semi-submerged with gentle wave bobbing and river currents (while dense Iron Golems sink heavily to the bottom).
+
+### 🎛️ In-Game Visual Settings Menu (No Commands Needed)
+* Press **`K`** (rebindable in Key Binds), run **`/ragdoll`**, or click Config via optional **[Mod Menu](https://modrinth.com/mod/modmenu)** to tune presets, gravity, muscle tone, blood intensity, gibs, disarm chance, and more with live sliders.
 
 ### 🔊 Layered Impact & Rolling Audio
 * Heavy torso core slams (`PACKED_MUD_FALL` + `PLAYER_BIG_FALL` + armor clinks for armored mobs) paired with distinct secondary limb-slap hits as bodies tumble down terrain.

@@ -401,4 +401,57 @@ class RagdollPhysicsTest {
 		assertTrue(recordedLimbPos.y >= -0.35f && recordedLimbPos.y < 1.5f,
 			"Limb impact should happen near ground plane, got y=" + recordedLimbPos.y);
 	}
+
+	@Test
+	void waterBuoyancyFloatsNormalCorpsesAndSinksHeavyIronGolem() {
+		WorldCollider river = new WorldCollider() {
+			@Override
+			public void collectBlockColliders(double minX, double minY, double minZ, double maxX, double maxY, double maxZ, List<ColliderBox> out) {
+				if (minY < -2.0 && maxY > -3.0) {
+					out.add(new ColliderBox(-100.0, -3.0, -100.0, 100.0, -2.0, 100.0, 0.6f));
+				}
+			}
+
+			@Override
+			public FluidSample sampleFluid(double x, double y, double z, float halfHeight) {
+				float span = Math.max(0.14f, halfHeight);
+				double bottomY = y - span;
+				if (bottomY >= 0.0 || y < -2.0) {
+					return FluidSample.DRY;
+				}
+				float sub = (float) Math.max(0.0, Math.min(1.0, (0.0 - bottomY) / (2.0 * span)));
+				return new FluidSample(sub, 0.35f, 0.0f, 0.0f, false);
+			}
+		};
+
+		RagdollSimulation floating = buildHumanoid(PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE), 1.5f);
+		floating.setWaterBuoyancyScale(1.85f);
+		floating.applyImpulseAtPoint(new Vector3f(0.0f, 2.2f, 0.0f), new Vector3f(10.0f, -45.0f, 30.0f), 0.5f);
+
+		float maxSplash = 0.0f;
+		Vector3f splashPos = new Vector3f();
+		for (int i = 0; i < 180; i++) {
+			floating.step(1.0f / 60.0f, river);
+			float s = floating.consumeWaterSplash(splashPos);
+			if (s > maxSplash) {
+				maxSplash = s;
+			}
+		}
+
+		RigidBodyPart torso = floating.getRootPart();
+		assertTrue(maxSplash > 1.5f, "Dropping into water should record a strong entry splash, got " + maxSplash);
+		assertTrue(floating.isInWater(), "Floating corpse should stay in water");
+		assertFalse(floating.isSleeping(), "Floating buoyant corpse should gently bob/drift rather than freeze asleep");
+		assertTrue(torso.pos.y > -0.45f && torso.pos.y < 0.45f,
+			"Normal corpse torso should float near water surface y=0, got y=" + torso.pos.y);
+		assertTrue(torso.pos.x > 0.3f, "River flow should carry floating corpse downstream, got x=" + torso.pos.x);
+
+		RagdollSimulation heavyGolem = buildHumanoid(PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE), 0.5f);
+		heavyGolem.setWaterBuoyancyScale(0.62f);
+		for (int i = 0; i < 180; i++) {
+			heavyGolem.step(1.0f / 60.0f, river);
+		}
+		assertTrue(heavyGolem.getRootPart().pos.y < -1.0f,
+			"Dense metallic entity should sink toward riverbed (-2.0), got y=" + heavyGolem.getRootPart().pos.y);
+	}
 }

@@ -2,6 +2,7 @@ package com.kineticragdoll.client;
 
 import com.kineticragdoll.KineticRagdollMod;
 import com.kineticragdoll.client.config.RagdollConfig;
+import com.kineticragdoll.client.config.RagdollConfigScreen;
 import com.kineticragdoll.client.ragdoll.RagdollManager;
 import com.kineticragdoll.physics.PhysicsConfig;
 import com.mojang.brigadier.arguments.FloatArgumentType;
@@ -9,14 +10,41 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.network.chat.Component;
+import org.lwjgl.glfw.GLFW;
 
 public class KineticRagdollClient implements ClientModInitializer {
+	private static KeyMapping openMenuKey;
+	private static boolean pendingOpenConfigScreen;
+
 	@Override
 	public void onInitializeClient() {
 		RagdollConfig.get();
+
+		KeyMapping.Category keyCategory = KeyMapping.Category.register(KineticRagdollMod.id("main"));
+		openMenuKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+			"key.kinetic_ragdoll.open_menu",
+			GLFW.GLFW_KEY_K,
+			keyCategory
+		));
+
+		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+			if (pendingOpenConfigScreen && client.screen == null) {
+				pendingOpenConfigScreen = false;
+				client.setScreen(new RagdollConfigScreen(null));
+				return;
+			}
+			while (openMenuKey.consumeClick()) {
+				if (client.screen == null) {
+					client.setScreen(new RagdollConfigScreen(null));
+				}
+			}
+		});
 
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
 			client.execute(() -> RagdollManager.getInstance().clearAll())
@@ -32,6 +60,20 @@ public class KineticRagdollClient implements ClientModInitializer {
 	private static void registerCommands() {
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
 			dispatcher.register(ClientCommandManager.literal("ragdoll")
+				.executes(ctx -> {
+					pendingOpenConfigScreen = true;
+					return 1;
+				})
+				.then(ClientCommandManager.literal("menu")
+					.executes(ctx -> {
+						pendingOpenConfigScreen = true;
+						return 1;
+					}))
+				.then(ClientCommandManager.literal("gui")
+					.executes(ctx -> {
+						pendingOpenConfigScreen = true;
+						return 1;
+					}))
 				.then(ClientCommandManager.literal("toggle")
 					.executes(ctx -> {
 						RagdollConfig cfg = RagdollConfig.get();

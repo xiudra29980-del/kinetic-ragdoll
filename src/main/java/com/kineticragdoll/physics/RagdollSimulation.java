@@ -33,6 +33,10 @@ public final class RagdollSimulation {
 	private float maxCoreImpactSpeed;
 	private float maxLimbImpactSpeed;
 	private final Vector3f maxLimbImpactPos = new Vector3f();
+	private float waterBuoyancyScale = 1.85f;
+	private boolean inWaterThisStep;
+	private float maxWaterSplashSpeed;
+	private final Vector3f maxWaterSplashPos = new Vector3f();
 
 	public RagdollSimulation(PhysicsConfig config) {
 		this.config = config;
@@ -40,6 +44,23 @@ public final class RagdollSimulation {
 
 	public void setConfig(PhysicsConfig config) {
 		this.config = config;
+	}
+
+	public void setWaterBuoyancyScale(float scale) {
+		this.waterBuoyancyScale = Math.max(0.2f, Math.min(3.5f, scale));
+	}
+
+	public boolean isInWater() {
+		return this.inWaterThisStep;
+	}
+
+	public float consumeWaterSplash(Vector3f outPos) {
+		float v = this.maxWaterSplashSpeed;
+		if (v > 0.0f && outPos != null) {
+			outPos.set(this.maxWaterSplashPos);
+		}
+		this.maxWaterSplashSpeed = 0.0f;
+		return v;
 	}
 
 	public PhysicsConfig getConfig() {
@@ -390,6 +411,7 @@ public final class RagdollSimulation {
 		float muscleTone = getCurrentMuscleTone();
 		float linDrag = Math.max(0.0f, 1.0f - this.config.linearAirDrag() * h);
 		float angDrag = Math.max(0.0f, 1.0f - this.config.angularAirDrag() * h);
+		this.inWaterThisStep = false;
 
 		// 1. Integrate forces & predict positions/orientations
 		for (int i = 0; i < this.parts.size(); i++) {
@@ -400,17 +422,46 @@ public final class RagdollSimulation {
 
 			p.vel.y += this.config.gravity() * h;
 
-			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z);
+			float subHalf = Math.max(0.16f, p.boundingRadius * 0.55f);
+			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z, subHalf);
+			boolean nowInWater = fluid.submergedFactor() > 0.12f && !fluid.isLava();
+			if (!p.wasInWater && nowInWater) {
+				float entrySpeed = Math.abs(p.vel.y) + p.vel.length() * 0.25f;
+				if (entrySpeed > this.maxWaterSplashSpeed) {
+					this.maxWaterSplashSpeed = entrySpeed;
+					this.maxWaterSplashPos.set(p.pos);
+				}
+			}
+			p.wasInWater = nowInWater;
+			p.inWater = fluid.submergedFactor() > 0.05f;
+
 			if (fluid.submergedFactor() > 0.0f) {
+				this.inWaterThisStep = true;
 				float sub = fluid.submergedFactor();
-				// Water buoyancy + heavy fluid drag + flow push
-				p.vel.y += (-this.config.gravity() * 1.08f) * sub * h;
-				p.vel.x += (fluid.flowX() * 12.0f) * sub * h;
-				p.vel.y += (fluid.flowY() * 12.0f) * sub * h;
-				p.vel.z += (fluid.flowZ() * 12.0f) * sub * h;
-				float fluidDamp = Math.max(0.0f, 1.0f - (fluid.isLava() ? 8.5f : 4.2f) * sub * h);
-				p.vel.mul(fluidDamp);
-				p.angVel.mul(fluidDamp);
+				boolean lava = fluid.isLava();
+				float buoy = lava ? 0.85f : this.waterBuoyancyScale;
+				// Archimedian buoyancy: equilibrium sits cleanly at ~54% submerged right at the waterline
+				p.vel.y += (-this.config.gravity() * buoy) * sub * h;
+
+				// Surface wave bobbing and gentle rolling motion for buoyant bodies in water
+				if (!lava && this.waterBuoyancyScale > 1.05f && sub > 0.10f && sub < 0.96f) {
+					float wave = (float) Math.sin(this.ageSeconds * 2.8f + p.index * 1.35f);
+					p.vel.y += wave * 1.75f * h;
+					p.angVel.x += (float) Math.cos(this.ageSeconds * 2.1f + p.index) * 0.30f * h;
+					p.angVel.z += (float) Math.sin(this.ageSeconds * 1.7f + p.index * 0.9f) * 0.30f * h;
+				}
+
+				// Water current advection & vertical damping (prevents surface bouncing while letting currents carry bodies)
+				p.vel.x += (fluid.flowX() * 14.0f) * sub * h;
+				p.vel.y += (fluid.flowY() * 14.0f) * sub * h;
+				p.vel.z += (fluid.flowZ() * 14.0f) * sub * h;
+				float horizDamp = (float) Math.exp(-(lava ? 8.0f : 2.8f) * sub * h);
+				float vertDamp = (float) Math.exp(-(lava ? 8.5f : 5.4f) * sub * h);
+				float angFluidDamp = (float) Math.exp(-(lava ? 8.5f : 4.6f) * sub * h);
+				p.vel.x *= horizDamp;
+				p.vel.y *= vertDamp;
+				p.vel.z *= horizDamp;
+				p.angVel.mul(angFluidDamp);
 			}
 
 			p.vel.mul(linDrag);
@@ -548,6 +599,11 @@ public final class RagdollSimulation {
 			maxAngSq = Math.max(maxAngSq, p.angVel.lengthSquared());
 		}
 
+		if (this.inWaterThisStep && this.waterBuoyancyScale > 1.05f) {
+			// Keep floating bodies gently bobbing & responsive to arriving currents instead of freezing
+			this.sleepTimerSeconds = 0.0f;
+			return;
+		}
 		float linThresh = this.config.sleepLinearThreshold();
 		float angThresh = this.config.sleepAngularThreshold();
 		if (maxLinSq < linThresh * linThresh && maxAngSq < angThresh * angThresh && this.ageSeconds > 0.6f) {

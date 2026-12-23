@@ -17,6 +17,9 @@
 		],
 		"client": [
 			"com.kineticragdoll.client.KineticRagdollClient"
+		],
+		"modmenu": [
+			"com.kineticragdoll.client.config.RagdollModMenuIntegration"
 		]
 	},
 	"mixins": [

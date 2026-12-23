@@ -508,6 +508,7 @@ public final class RagdollManager {
 			boolean skeletal = entity instanceof AbstractSkeleton;
 			boolean witherSkeletal = entity instanceof WitherSkeleton;
 			boolean isSlime = entity instanceof Slime;
+			sim.setWaterBuoyancyScale(metallic ? 0.62f : 1.85f);
 			boolean hasArmor = !entity.getItemBySlot(EquipmentSlot.CHEST).isEmpty() || !entity.getItemBySlot(EquipmentSlot.LEGS).isEmpty();
 			float pitch = Math.max(0.65f, Math.min(1.35f, 1.0f / Math.max(entity.getScale(), 0.5f)));
 			BloodProfile bloodProfile = BloodProfile.forEntity(entity, cfg.realisticMobBloodColors);
@@ -712,7 +713,26 @@ public final class RagdollManager {
 			float coreImpact = corpse.simulation.consumeCoreImpactSpeed();
 			Vector3f limbImpactPos = new Vector3f();
 			float limbImpact = corpse.simulation.consumeLimbImpact(limbImpactPos);
+			Vector3f splashPos = new Vector3f();
+			float waterSplash = corpse.simulation.consumeWaterSplash(splashPos);
 			corpse.updateBleeding(level, dt, cfg);
+
+			float splashStrength = corpse.evaluateWaterSplashStrength(waterSplash);
+			if (splashStrength > 0.02f) {
+				BloodParticleEffects.spawnWaterSplash(level, splashPos, waterSplash);
+				if (cfg.impactSounds) {
+					SoundEvent splashSound = waterSplash > 5.0f ? SoundEvents.PLAYER_SPLASH_HIGH_SPEED : SoundEvents.GENERIC_SPLASH;
+					float vol = Math.min(0.95f, 0.28f + splashStrength * 0.60f);
+					float pitch = corpse.isMetallic ? 0.72f : Mth.clamp(corpse.basePitch * (0.95f + 0.1f * (1.0f - splashStrength)), 0.65f, 1.30f);
+					level.playLocalSound(splashPos.x, splashPos.y, splashPos.z, splashSound, SoundSource.NEUTRAL, vol, pitch, false);
+				}
+			}
+			if (corpse.simulation.isInWater() && corpse.shouldEmitWaterRipple()) {
+				RigidBodyPart core = corpse.simulation.getRootPart();
+				if (core != null && (core.vel.lengthSquared() > 0.08f || corpse.simulation.getAgeSeconds() < 4.0f)) {
+					BloodParticleEffects.spawnWaterFloatRipples(level, core.pos);
+				}
+			}
 
 			if (cfg.bloodEnabled && cfg.bloodMistEnabled && corpse.shouldEmitImpactBlood(maxImpact)) {
 				BloodParticleEffects.spawnGroundImpactSpatter(

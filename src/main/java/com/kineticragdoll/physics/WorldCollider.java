@@ -40,4 +40,8 @@ public interface WorldCollider {
 	default FluidSample sampleFluid(double x, double y, double z) {
 		return FluidSample.DRY;
 	}
+
+	default FluidSample sampleFluid(double x, double y, double z, float halfHeight) {
+		return sampleFluid(x, y, z);
+	}
 }

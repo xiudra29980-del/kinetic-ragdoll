@@ -14,9 +14,12 @@ Kinetic Ragdoll replaces rigid vanilla mob death animations with weighted, physi
 * **Articulated Rigid-Body Ragdolls (No "Noodle" Physics)**
   * Multi-part OBB rigid bodies connected via swing-twist joint limits (`HEAD`, `CORE`, `ARM`, `LEG`) extracted directly from each entity's live `EntityModel` pose at death.
   * Preserves momentum, headshots/locational knockback torque, and explosion blast impulse while retaining decaying initial muscle tension before settling naturally.
-* **True World Collisions & Surface Material Response**
+* **True World Collisions, Water Floating & Buoyancy**
   * Collides cleanly against full blocks, stairs, slabs, fences, ledges, and water; removing blocks beneath a sleeping corpse wakes it up.
-  * Surface-dependent friction (ice slides much farther than stone or dirt) and buoyancy in water.
+  * Surface-dependent friction (ice slides much farther than stone or dirt).
+  * **Water Physics**: Falling into water triggers splashes, bubbles, and impact sounds; normal corpses float semi-submerged right at the waterline with gentle wave bobbing and drift downstream along currents and bubble columns, while dense Iron Golems sink heavily to the riverbed.
+* **In-Game Visual Settings Menu (No Commands Required)**
+  * Press **`K`** (rebindable in Controls), type **`/ragdoll`** / **`/ragdoll menu`**, or click the Config button inside **Mod Menu** (optional) to adjust every physics parameter, preset, blood intensity, gib rule, and interaction live with sliders and toggles.
 * **Weighted Impact & Rolling Audio**
   * Layered heavy torso slams and positional secondary limb slaps upon landing or rolling down stairs, plus distinct audio for metallic mobs (`IronGolem`), skeletons, slimes, and armored corpses.
 * **Corpse Interaction & Disarming**
@@ -50,8 +53,11 @@ Kinetic Ragdoll replaces rigid vanilla mob death animations with weighted, physi
 
 All settings persist to `.minecraft/config/kinetic_ragdoll.json`.
 
+* **In-Game Config GUI**: Press **`K`**, run `/ragdoll` (no args), or use **Mod Menu**'s Config button (Mod Menu is optional).
+
 | Command | Description |
 | :--- | :--- |
+| `/ragdoll` / `/ragdoll menu` | Open the graphical settings screen |
 | `/ragdoll toggle` | Enable / disable ragdoll physics |
 | `/ragdoll preset <gta4_source\|gta4_euphoria\|source_heavy\|cinematic>` | Switch physics presets |
 | `/ragdoll lifetime <2..300>` | Corpse despawn lifetime in seconds (`25` default) |

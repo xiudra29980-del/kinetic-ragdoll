@@ -2,6 +2,13 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.4.0] - 2026-12-23
+### Added
+- **In-Game Settings Screen (`RagdollConfigScreen`)**: Added a full vanilla-styled scrollable configuration screen with section headers, presets, live sliders, toggles, Reset Defaults, and Clear All Corpses—accessible anytime via **`K`** hotkey (configurable in Controls), **`/ragdoll`** / **`/ragdoll menu`**, or **Mod Menu**'s Config button (Mod Menu remains optional).
+- **Upgraded Water Floating, Splashes & Density Physics**:
+  - Added multi-block water column & bubble-column fluid probing (`MinecraftWorldCollider.sampleFluid`) and Archimedian surface equilibrium (`waterBuoyancyScale`) so normal corpses, severed limbs, and wooden/meat props float semi-submerged right at the waterline with gentle wave bobbing and drift with river currents, while dense **Iron Golems** and metal props sink naturally to the riverbed.
+  - Added water-entry splash sounds (`GENERIC_SPLASH` / `PLAYER_SPLASH_HIGH_SPEED`), surface splash/bubble particles, floating wake ripples, and subtle dissolving underwater blood dispersion.
+
 ## [1.3.0] - 2026-12-23
 ### Added
 - **Species-Accurate Gibbing (`GibProfile`)**: Replaced generic meat drops with species-specific chunks—Creepers shatter into Creeper heads, TNT, redstone, and gunpowder (no meat/blood); Slimes/Magma Cubes burst into slime blocks/balls or magma blocks/cream/blaze powder; Zombies & Undead drop only rotten flesh and bones; Villagers and farm animals drop matching meat cuts; plus custom fragments for Warden, Spiders, and Ender mobs.

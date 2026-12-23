@@ -6,6 +6,8 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BubbleColumnBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.Vec3;
@@ -64,20 +66,62 @@ public final class MinecraftWorldCollider implements WorldCollider {
 
 	@Override
 	public FluidSample sampleFluid(double x, double y, double z) {
+		return sampleFluid(x, y, z, 0.25f);
+	}
+
+	@Override
+	public FluidSample sampleFluid(double x, double y, double z, float halfHeight) {
 		int bx = Mth.floor(x);
 		int by = Mth.floor(y);
 		int bz = Mth.floor(z);
+		float span = Math.max(0.14f, halfHeight);
+
 		this.mutablePos.set(bx, by, bz);
 		FluidState fluid = this.level.getFluidState(this.mutablePos);
+		int sampleY = by;
+
 		if (fluid.isEmpty()) {
+			// Limb center might hover just above water surface while lower half is submerged
+			this.mutablePos.set(bx, by - 1, bz);
+			FluidState below = this.level.getFluidState(this.mutablePos);
+			if (below.isEmpty()) {
+				return FluidSample.DRY;
+			}
+			fluid = below;
+			sampleY = by - 1;
+		} else {
+			// Walk upward along connected water column (up to 4 blocks) to find the true surface height
+			for (int dy = 1; dy <= 4; dy++) {
+				this.mutablePos.set(bx, by + dy, bz);
+				FluidState above = this.level.getFluidState(this.mutablePos);
+				if (above.isEmpty()) {
+					break;
+				}
+				fluid = above;
+				sampleY = by + dy;
+			}
+		}
+
+		this.mutablePos.set(bx, sampleY, bz);
+		float surfaceY = sampleY + fluid.getHeight(this.level, this.mutablePos);
+		double bottomY = y - span;
+		if (bottomY >= surfaceY) {
 			return FluidSample.DRY;
 		}
-		float surfaceY = by + fluid.getHeight(this.level, this.mutablePos);
-		if (y > surfaceY + 0.12) {
-			return FluidSample.DRY;
+
+		float sub = Mth.clamp((float) ((surfaceY - bottomY) / (2.0 * span)), 0.0f, 1.0f);
+		this.mutablePos.set(bx, by, bz);
+		FluidState flowFluid = this.level.getFluidState(this.mutablePos);
+		if (flowFluid.isEmpty()) {
+			flowFluid = fluid;
+			this.mutablePos.set(bx, sampleY, bz);
 		}
-		float sub = Mth.clamp((surfaceY - (float) y + 0.25f) / 0.45f, 0.0f, 1.0f);
-		Vec3 flow = fluid.getFlow(this.level, this.mutablePos);
-		return new FluidSample(sub, (float) flow.x, (float) flow.y, (float) flow.z, fluid.is(FluidTags.LAVA));
+		Vec3 flow = flowFluid.getFlow(this.level, this.mutablePos);
+		float flowY = (float) flow.y;
+		BlockState bs = this.level.getBlockState(this.mutablePos);
+		if (bs.is(Blocks.BUBBLE_COLUMN)) {
+			flowY += bs.getValue(BubbleColumnBlock.DRAG_DOWN) ? -0.45f : 0.60f;
+		}
+		return new FluidSample(sub, (float) flow.x, flowY, (float) flow.z, fluid.is(FluidTags.LAVA));
 	}
 }

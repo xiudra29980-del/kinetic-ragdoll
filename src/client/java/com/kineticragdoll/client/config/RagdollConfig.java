@@ -78,6 +78,43 @@ public final class RagdollConfig {
 		save();
 	}
 
+	public void resetToDefaults() {
+		RagdollConfig defaults = new RagdollConfig();
+		this.enabled = defaults.enabled;
+		this.preset = defaults.preset;
+		this.corpseLifetimeSeconds = defaults.corpseLifetimeSeconds;
+		this.maxActiveRagdolls = defaults.maxActiveRagdolls;
+		this.gravity = defaults.gravity;
+		this.euphoriaDuration = defaults.euphoriaDuration;
+		this.initialMuscleTone = defaults.initialMuscleTone;
+		this.residualJointStiffness = defaults.residualJointStiffness;
+		this.jointAngularDamping = defaults.jointAngularDamping;
+		this.groundFrictionScale = defaults.groundFrictionScale;
+		this.deathImpulseMultiplier = defaults.deathImpulseMultiplier;
+		this.suppressDeathPoof = defaults.suppressDeathPoof;
+		this.disableDeathRedOverlay = defaults.disableDeathRedOverlay;
+		this.playerPushCorpses = defaults.playerPushCorpses;
+		this.corpseMeleeInteraction = defaults.corpseMeleeInteraction;
+		this.corpseExplosionInteraction = defaults.corpseExplosionInteraction;
+		this.impactSounds = defaults.impactSounds;
+		this.ragdollPlayers = defaults.ragdollPlayers;
+		this.bloodEnabled = defaults.bloodEnabled;
+		this.combatBloodEnabled = defaults.combatBloodEnabled;
+		this.bloodMistEnabled = defaults.bloodMistEnabled;
+		this.bloodPoolEnabled = defaults.bloodPoolEnabled;
+		this.bloodIntensity = defaults.bloodIntensity;
+		this.bloodPoolMaxRadius = defaults.bloodPoolMaxRadius;
+		this.bloodBleedDurationSeconds = defaults.bloodBleedDurationSeconds;
+		this.realisticMobBloodColors = defaults.realisticMobBloodColors;
+		this.disarmOnDeath = defaults.disarmOnDeath;
+		this.disarmChance = defaults.disarmChance;
+		this.stuckArrowsEnabled = defaults.stuckArrowsEnabled;
+		this.gibEnabled = defaults.gibEnabled;
+		this.gibExplosionMaxDist = defaults.gibExplosionMaxDist;
+		this.gibBashHitsRequired = defaults.gibBashHitsRequired;
+		save();
+	}
+
 	public PhysicsConfig toPhysicsConfig() {
 		PhysicsConfig base = PhysicsConfig.fromPreset(this.preset);
 		return new PhysicsConfig(

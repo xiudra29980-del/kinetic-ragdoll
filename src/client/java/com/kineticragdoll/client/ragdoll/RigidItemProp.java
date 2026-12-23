@@ -97,6 +97,8 @@ public final class RigidItemProp {
 		);
 
 		this.simulation = new RagdollSimulation(physicsConfig);
+		boolean denseMetal = kind == PropKind.METAL_GIB || kind == PropKind.DISARMED_WEAPON;
+		this.simulation.setWaterBuoyancyScale(denseMetal ? 0.65f : 1.78f);
 		this.body = new RigidBodyPart(
 			0,
 			kind.name().toLowerCase(),
@@ -143,6 +145,16 @@ public final class RigidItemProp {
 
 		this.simulation.setConfig(cfg.toPhysicsConfig());
 		this.simulation.step(dt, collider);
+
+		Vector3f splashPos = new Vector3f();
+		float waterSplash = this.simulation.consumeWaterSplash(splashPos);
+		if (waterSplash > 1.3f && this.soundCooldown <= 0.0f) {
+			this.soundCooldown = 0.20f;
+			BloodParticleEffects.spawnWaterSplash(level, splashPos, waterSplash * 0.6f);
+			if (cfg.impactSounds) {
+				level.playLocalSound(splashPos.x, splashPos.y, splashPos.z, SoundEvents.GENERIC_SPLASH, SoundSource.NEUTRAL, Math.min(0.45f, 0.14f + waterSplash * 0.05f), 1.15f, false);
+			}
+		}
 
 		for (int i = 0; i < this.gibPools.size(); i++) {
 			this.gibPools.get(i).step(dt);

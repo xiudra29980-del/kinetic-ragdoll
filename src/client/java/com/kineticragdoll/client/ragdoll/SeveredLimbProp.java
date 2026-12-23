@@ -70,6 +70,7 @@ public final class SeveredLimbProp {
 		this.maxLifetimeSeconds = maxLifetimeSeconds;
 
 		this.simulation = new RagdollSimulation(physicsConfig);
+		this.simulation.setWaterBuoyancyScale(1.78f);
 		this.body = new RigidBodyPart(
 			0,
 			existingPart.name,
@@ -101,6 +102,16 @@ public final class SeveredLimbProp {
 		}
 		this.simulation.setConfig(cfg.toPhysicsConfig());
 		this.simulation.step(dt, collider);
+
+		Vector3f splashPos = new Vector3f();
+		float waterSplash = this.simulation.consumeWaterSplash(splashPos);
+		if (waterSplash > 1.25f && this.soundCooldown <= 0.0f) {
+			this.soundCooldown = 0.20f;
+			BloodParticleEffects.spawnWaterSplash(level, splashPos, waterSplash * 0.7f);
+			if (cfg.impactSounds) {
+				level.playLocalSound(splashPos.x, splashPos.y, splashPos.z, SoundEvents.GENERIC_SPLASH, SoundSource.NEUTRAL, Math.min(0.50f, 0.16f + waterSplash * 0.05f), 1.05f, false);
+			}
+		}
 
 		for (int i = 0; i < this.limbPools.size(); i++) {
 			this.limbPools.get(i).step(dt);

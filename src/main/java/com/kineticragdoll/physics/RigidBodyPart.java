@@ -46,6 +46,8 @@ public final class RigidBodyPart {
 	public final float boundingRadius;
 
 	public boolean sleeping;
+	public boolean inWater;
+	public boolean wasInWater;
 	public float lastImpactSpeed;
 
 	// Scratch matrices reused on physics thread to avoid per-substep allocations

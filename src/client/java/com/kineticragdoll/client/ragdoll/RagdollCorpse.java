@@ -60,6 +60,9 @@ public final class RagdollCorpse {
 	private float soundCooldownSeconds;
 	private float limbSoundCooldownSeconds;
 	private float spatterCooldownSeconds;
+	private float waterSplashCooldownSeconds;
+	private float waterRippleTimer;
+	private float waterBloodTimer;
 	private float bleedDripTimer;
 	private float bashAccumulatedDamage;
 	private long lastBashTimeMs;
@@ -192,10 +195,34 @@ public final class RagdollCorpse {
 		if (this.spatterCooldownSeconds > 0.0f) {
 			this.spatterCooldownSeconds = Math.max(0.0f, this.spatterCooldownSeconds - dt);
 		}
+		if (this.waterSplashCooldownSeconds > 0.0f) {
+			this.waterSplashCooldownSeconds = Math.max(0.0f, this.waterSplashCooldownSeconds - dt);
+		}
+		if (this.simulation.isInWater()) {
+			this.waterRippleTimer += dt;
+		} else {
+			this.waterRippleTimer = 0.0f;
+		}
 		for (int i = 0; i < this.bloodPools.size(); i++) {
 			this.bloodPools.get(i).step(dt);
 		}
 		return this.simulation.consumeMaxImpactSpeed();
+	}
+
+	public float evaluateWaterSplashStrength(float entrySpeed) {
+		if (this.waterSplashCooldownSeconds > 0.0f || entrySpeed < 1.15f) {
+			return 0.0f;
+		}
+		this.waterSplashCooldownSeconds = 0.22f;
+		return Math.min(1.0f, (entrySpeed - 0.8f) / 7.5f);
+	}
+
+	public boolean shouldEmitWaterRipple() {
+		if (this.waterRippleTimer < 0.24f) {
+			return false;
+		}
+		this.waterRippleTimer = 0.0f;
+		return true;
 	}
 
 	public float evaluateCoreImpactSoundStrength(float coreImpact) {
@@ -223,11 +250,27 @@ public final class RagdollCorpse {
 	}
 
 	public void updateBleeding(ClientLevel level, float dt, RagdollConfig cfg) {
-		if (!cfg.bloodEnabled || !cfg.bloodPoolEnabled || !this.bloodProfile.hasBlood()) {
+		if (!cfg.bloodEnabled || !this.bloodProfile.hasBlood()) {
 			return;
 		}
 		RigidBodyPart torso = this.simulation.getRootPart();
 		if (torso == null) {
+			return;
+		}
+
+		// When floating or submerged in water, diffuse subtle crimson clouds instead of flat dry pools
+		if (this.simulation.isInWater()) {
+			if (cfg.bloodMistEnabled && this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds + 2.5f) {
+				this.waterBloodTimer += dt;
+				if (this.waterBloodTimer >= 0.36f) {
+					this.waterBloodTimer = 0.0f;
+					BloodParticleEffects.spawnUnderwaterBloodCloud(level, this.bloodProfile, torso.pos);
+				}
+			}
+			return;
+		}
+
+		if (!cfg.bloodPoolEnabled) {
 			return;
 		}
 

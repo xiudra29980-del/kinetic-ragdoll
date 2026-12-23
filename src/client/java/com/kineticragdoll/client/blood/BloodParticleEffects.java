@@ -469,6 +469,74 @@ public final class BloodParticleEffects {
 		));
 	}
 
+	public static void spawnWaterSplash(ClientLevel level, Vector3f pos, float speed) {
+		if (level == null) {
+			return;
+		}
+		RandomSource rng = level.random;
+		int splashCount = Math.min(36, 10 + Math.round(speed * 2.5f));
+		for (int i = 0; i < splashCount; i++) {
+			double ox = (rng.nextDouble() - 0.5) * 0.65;
+			double oz = (rng.nextDouble() - 0.5) * 0.65;
+			double vx = ox * (0.45 + rng.nextDouble() * 0.55);
+			double vy = 0.14 + rng.nextDouble() * Math.min(0.45, 0.12 + speed * 0.04);
+			double vz = oz * (0.45 + rng.nextDouble() * 0.55);
+			level.addParticle(ParticleTypes.SPLASH, pos.x + ox, pos.y + 0.14, pos.z + oz, vx, vy, vz);
+		}
+		int bubbleCount = Math.min(20, 6 + Math.round(speed * 1.4f));
+		for (int i = 0; i < bubbleCount; i++) {
+			double ox = (rng.nextDouble() - 0.5) * 0.55;
+			double oz = (rng.nextDouble() - 0.5) * 0.55;
+			level.addParticle(ParticleTypes.BUBBLE, pos.x + ox, pos.y - 0.08, pos.z + oz, ox * 0.12, 0.08 + rng.nextDouble() * 0.14, oz * 0.12);
+		}
+	}
+
+	public static void spawnWaterFloatRipples(ClientLevel level, Vector3f pos) {
+		if (level == null) {
+			return;
+		}
+		RandomSource rng = level.random;
+		double ox = (rng.nextDouble() - 0.5) * 0.55;
+		double oz = (rng.nextDouble() - 0.5) * 0.55;
+		level.addParticle(ParticleTypes.BUBBLE, pos.x + ox, pos.y - 0.06, pos.z + oz, (rng.nextDouble() - 0.5) * 0.03, 0.04, (rng.nextDouble() - 0.5) * 0.03);
+		if (rng.nextFloat() < 0.45f) {
+			level.addParticle(ParticleTypes.SPLASH, pos.x + ox, pos.y + 0.05, pos.z + oz, 0.0, 0.05, 0.0);
+		}
+	}
+
+	public static void spawnUnderwaterBloodCloud(ClientLevel level, BloodProfile profile, Vector3f pos) {
+		if (level == null || !profile.hasBlood()) {
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		TextureAtlasSprite mistSprite = borrowSprite(mc, ParticleTypes.CAMPFIRE_COSY_SMOKE);
+		if (mistSprite == null) {
+			mistSprite = borrowSprite(mc, ParticleTypes.POOF);
+		}
+		if (mistSprite == null) {
+			return;
+		}
+		RandomSource rng = level.random;
+		mc.particleEngine.add(new BloodMistParticle(
+			level,
+			pos.x + (rng.nextDouble() - 0.5) * 0.35,
+			pos.y + (rng.nextDouble() - 0.5) * 0.18,
+			pos.z + (rng.nextDouble() - 0.5) * 0.35,
+			(rng.nextDouble() - 0.5) * 0.025,
+			0.008 + rng.nextDouble() * 0.015,
+			(rng.nextDouble() - 0.5) * 0.025,
+			mistSprite,
+			profile.r() * 0.9f, profile.g(), profile.b(),
+			0.36f + rng.nextFloat() * 0.20f,
+			0.42f + rng.nextFloat() * 0.14f,
+			22 + rng.nextInt(12),
+			1.032f,
+			-0.0005f,
+			0.92f,
+			1.10f
+		));
+	}
+
 	private static TextureAtlasSprite borrowSprite(Minecraft mc, ParticleOptions option) {
 		Particle particle = ((ParticleEngineAccessor) mc.particleEngine)
 			.kineticRagdoll$invokeMakeParticle(option, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
