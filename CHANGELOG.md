@@ -2,6 +2,10 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.4.2] - 2026-12-23
+### Added
+- **Multi-Corpse OBB Stacking (`CorpsePileSolver`)**: Added lockstep XPBD OBB-vs-OBB collision resolution and inter-corpse friction across all active ragdolls, enabling fallen corpses to stack and drape naturally over each other instead of merging flat on the ground, while cleanly waking upper corpses if lower bodies are knocked away or despawn.
+
 ## [1.4.1] - 2026-12-23
 ### Fixed & Improved
 - **Balanced Humanoid Hip Constraints (Anti-Split Fix)**: Tuned biped outward leg abduction (`±0.32 rad` ~18° per leg), inward adduction (`0.10 rad`), axial twist (`±0.24 rad`), and hard angular stop compliance (`1.2e-5f`) with relaxed natural ligament stiffness (`0.75f`), plus ordered capsule self-collision before joint projection so legs relax and splay naturally without doing wide splits.

@@ -195,9 +195,17 @@ public final class RagdollCorpse {
 		this.appliedMotionPacketImpulse = true;
 	}
 
-	public float step(float dt, WorldCollider collider, RagdollConfig config) {
+	public void prepareConfig(RagdollConfig config) {
 		this.simulation.setConfig(config.toPhysicsConfig());
+	}
+
+	public float step(float dt, WorldCollider collider, RagdollConfig config) {
+		prepareConfig(config);
 		this.simulation.step(dt, collider);
+		return tickTimersAndConsumeMaxImpact(dt);
+	}
+
+	public float tickTimersAndConsumeMaxImpact(float dt) {
 		if (this.soundCooldownSeconds > 0.0f) {
 			this.soundCooldownSeconds = Math.max(0.0f, this.soundCooldownSeconds - dt);
 		}

@@ -340,20 +340,19 @@ public final class RagdollSimulation {
 		return this.config.initialMuscleTone() * (float) Math.exp(-this.ageSeconds / Math.max(tau, 0.05f));
 	}
 
-	public void step(float frameDtSeconds, WorldCollider collider) {
-		if (this.parts.isEmpty() || frameDtSeconds <= 0.0f) {
+	void advanceAge(float dt) {
+		this.ageSeconds += dt;
+	}
+
+	void collectNearbyBlockColliders(WorldCollider collider, float dt) {
+		if (this.parts.isEmpty()) {
 			return;
 		}
-
-		float clampedDt = Math.min(frameDtSeconds, 0.05f);
-		this.ageSeconds += clampedDt;
-
-		// Compute expanded AABB for this ragdoll and fetch block colliders once per frame
 		float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
 		float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart p = this.parts.get(i);
-			float pad = p.boundingRadius + 0.35f + p.vel.length() * clampedDt;
+			float pad = p.boundingRadius + 0.35f + p.vel.length() * dt;
 			minX = Math.min(minX, p.pos.x - pad);
 			minY = Math.min(minY, p.pos.y - pad - 0.15f);
 			minZ = Math.min(minZ, p.pos.z - pad);
@@ -363,6 +362,20 @@ public final class RagdollSimulation {
 		}
 		this.cachedColliders.clear();
 		collider.collectBlockColliders(minX, minY, minZ, maxX, maxY, maxZ, this.cachedColliders);
+	}
+
+	boolean isSupportedByWorld(WorldCollider collider) {
+		return isStillSupported(collider);
+	}
+
+	public void step(float frameDtSeconds, WorldCollider collider) {
+		if (this.parts.isEmpty() || frameDtSeconds <= 0.0f) {
+			return;
+		}
+
+		float clampedDt = Math.min(frameDtSeconds, 0.05f);
+		advanceAge(clampedDt);
+		collectNearbyBlockColliders(collider, clampedDt);
 
 		// Wake sleeping ragdoll if floor underneath was broken or fluid arrived
 		if (this.sleeping) {
@@ -408,7 +421,23 @@ public final class RagdollSimulation {
 	}
 
 	private void stepSubstep(float h, WorldCollider collider) {
-		float muscleTone = getCurrentMuscleTone();
+		prepareSubstepPredict(h, collider);
+		int iters = this.config.solverIterations();
+		for (int iter = 0; iter < iters; iter++) {
+			solveSubstepLocalConstraints(h);
+			solveSubstepBlockContacts(h, iter == 0);
+		}
+		deriveSubstepVelocitiesAndDamping(h);
+		solveSubstepBlockVelocitiesAndRecordImpacts(h);
+	}
+
+	void clearSubstepImpactFlags() {
+		for (int i = 0; i < this.parts.size(); i++) {
+			this.parts.get(i).lastImpactSpeed = 0.0f;
+		}
+	}
+
+	void prepareSubstepPredict(float h, WorldCollider collider) {
 		float linDrag = Math.max(0.0f, 1.0f - this.config.linearAirDrag() * h);
 		float angDrag = Math.max(0.0f, 1.0f - this.config.angularAirDrag() * h);
 		this.inWaterThisStep = false;
@@ -480,22 +509,27 @@ public final class RagdollSimulation {
 			p.pos.fma(h, p.vel);
 			p.applyWorldRotationDelta(p.angVel.x * h, p.angVel.y * h, p.angVel.z * h);
 		}
+	}
 
-		// 2. XPBD position & angular constraints solver loop
-		this.stepContacts.clear();
-		int iters = this.config.solverIterations();
-		for (int iter = 0; iter < iters; iter++) {
-			solveSelfCollisions(h);
-			for (int j = 0; j < this.joints.size(); j++) {
-				this.joints.get(j).solvePositionAndAngles(h, muscleTone, this.config.residualJointStiffness());
-			}
-			boolean record = (iter == 0);
-			for (int i = 0; i < this.parts.size(); i++) {
-				this.contactSolver.solvePartCollisions(this.parts.get(i), this.cachedColliders, h, this.stepContacts, record);
-			}
+	void solveSubstepLocalConstraints(float h) {
+		float muscleTone = getCurrentMuscleTone();
+		solveSelfCollisions(h);
+		for (int j = 0; j < this.joints.size(); j++) {
+			this.joints.get(j).solvePositionAndAngles(h, muscleTone, this.config.residualJointStiffness());
 		}
+	}
 
-		// 3. Derive velocities from XPBD displacement
+	void solveSubstepBlockContacts(float h, boolean record) {
+		if (record) {
+			this.stepContacts.clear();
+		}
+		for (int i = 0; i < this.parts.size(); i++) {
+			this.contactSolver.solvePartCollisions(this.parts.get(i), this.cachedColliders, h, this.stepContacts, record);
+		}
+	}
+
+	void deriveSubstepVelocitiesAndDamping(float h) {
+		float muscleTone = getCurrentMuscleTone();
 		float invH = 1.0f / h;
 		Quaternionf prevConj = new Quaternionf();
 		Quaternionf dq = new Quaternionf();
@@ -518,10 +552,13 @@ public final class RagdollSimulation {
 			}
 		}
 
-		// 4. Velocity-level joint angular damping + Coulomb contact friction / restitution
+		// Velocity-level joint angular damping
 		for (int j = 0; j < this.joints.size(); j++) {
 			this.joints.get(j).applyAngularDamping(h, muscleTone, this.config.jointAngularDamping());
 		}
+	}
+
+	void solveSubstepBlockVelocitiesAndRecordImpacts(float h) {
 		this.contactSolver.solveContactVelocities(this.stepContacts, h, this.config);
 
 		for (int i = 0; i < this.parts.size(); i++) {
@@ -590,7 +627,7 @@ public final class RagdollSimulation {
 		}
 	}
 
-	private void updateSleepState(float dt) {
+	void updateSleepState(float dt) {
 		float maxLinSq = 0.0f;
 		float maxAngSq = 0.0f;
 		for (int i = 0; i < this.parts.size(); i++) {

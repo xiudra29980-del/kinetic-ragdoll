@@ -518,4 +518,67 @@ class RagdollPhysicsTest {
 		assertTrue(restingSpread < 0.70f,
 			"Resting leg spread must remain natural without splits, got rad=" + restingSpread);
 	}
+
+	@Test
+	void corpsesStackVerticallyAndWakeWhenBottomSupportDisappears() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		CorpsePileSolver pileSolver = new CorpsePileSolver();
+		WorldCollider floor = flatFloor(0.6f);
+
+		// Bottom corpse falls onto y=0 floor first and settles asleep
+		RagdollSimulation c1 = buildHumanoid(cfg, 0.1f);
+		c1.applyImpulseAtPoint(new Vector3f(0.0f, 1.4f, 0.0f), new Vector3f(0.0f, -15.0f, 55.0f), 0.55f);
+		for (int f = 0; f < 180; f++) {
+			pileSolver.stepWorld(List.of(c1), 1.0f / 60.0f, floor);
+		}
+		assertTrue(c1.isSleeping(), "Bottom corpse should settle asleep before second corpse arrives");
+		float c1BaseY = c1.getRootPart().pos.y;
+
+		// Drop second corpse directly on top of the settled first corpse
+		RagdollSimulation c2 = buildHumanoid(cfg, c1BaseY + 1.0f);
+		c2.applyImpulseAtPoint(new Vector3f(0.0f, c1BaseY + 2.2f, 0.0f), new Vector3f(2.0f, -12.0f, 45.0f), 0.55f);
+		List<RagdollSimulation> twoCorpses = List.of(c1, c2);
+		for (int f = 0; f < 260; f++) {
+			pileSolver.stepWorld(twoCorpses, 1.0f / 60.0f, floor);
+		}
+
+		float c2StackedY = c2.getRootPart().pos.y;
+		assertTrue(Float.isFinite(c2StackedY), "Top corpse Y must remain finite");
+		assertTrue(c2StackedY > c1.getRootPart().pos.y + 0.15f,
+			"Second corpse must stack clearly above first corpse instead of clipping through (c1="
+				+ c1.getRootPart().pos + ", c2=" + c2.getRootPart().pos + ", c1Sleep=" + c1.isSleeping() + ", c2Sleep=" + c2.isSleeping() + ")");
+		assertTrue(c1.isSleeping() && c2.isSleeping(),
+			"Stacked two-corpse pile should come to rest cleanly without jitter: "
+				+ describeSleepState("c1", c1) + "; " + describeSleepState("c2", c2));
+
+		// Drop a third corpse onto the two-corpse stack
+		RagdollSimulation c3 = buildHumanoid(cfg, c2StackedY + 1.0f);
+		c3.applyImpulseAtPoint(new Vector3f(0.0f, c2StackedY + 2.2f, 0.0f), new Vector3f(-2.0f, -12.0f, 40.0f), 0.55f);
+		List<RagdollSimulation> threeCorpses = List.of(c1, c2, c3);
+		for (int f = 0; f < 220; f++) {
+			pileSolver.stepWorld(threeCorpses, 1.0f / 60.0f, floor);
+		}
+		assertTrue(c3.getRootPart().pos.y > c2.getRootPart().pos.y + 0.12f,
+			"Third corpse must stack atop second corpse (c2Y=" + c2.getRootPart().pos.y + ", c3Y=" + c3.getRootPart().pos.y + ")");
+
+		// Removing bottom corpses must wake upper corpses so they collapse onto the floor rather than floating
+		for (int f = 0; f < 180; f++) {
+			pileSolver.stepWorld(List.of(c3), 1.0f / 60.0f, floor);
+		}
+		assertFalse(c3.getRootPart().pos.y > c2.getRootPart().pos.y + 0.05f,
+			"Upper corpse should wake and drop down when supporting corpses disappear, got y=" + c3.getRootPart().pos.y);
+	}
+
+	private static String describeSleepState(String label, RagdollSimulation sim) {
+		StringBuilder sb = new StringBuilder(label).append("(sleep=").append(sim.isSleeping());
+		for (RigidBodyPart p : sim.getParts()) {
+			float lv = p.vel.length();
+			float av = p.angVel.length();
+			if (lv > 0.02f || av > 0.08f) {
+				sb.append(", ").append(p.name).append(":v=").append(String.format("%.3f", lv))
+					.append("/w=").append(String.format("%.3f", av)).append("@y=").append(String.format("%.3f", p.pos.y));
+			}
+		}
+		return sb.append(")").toString();
+	}
 }
