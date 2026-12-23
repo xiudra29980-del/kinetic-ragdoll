@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
@@ -84,6 +85,8 @@ public final class ModelRigExtractor {
 		final Vector3f minLocal = new Vector3f(Float.POSITIVE_INFINITY);
 		final Vector3f maxLocal = new Vector3f(Float.NEGATIVE_INFINITY);
 		boolean hasGeometry;
+		final Vector3f comLocal = new Vector3f();
+		Quaternionf neutralWorldRot;
 		RigidBodyPart rigidBody;
 
 		PartNode(String name, ModelPart modelPart, PartNode parentNode, RigidBodyPart.PartRole role, Matrix4f modelPivotMat, Vector3f totalScale) {
@@ -128,6 +131,7 @@ public final class ModelRigExtractor {
 		LivingEntityRendererAccessor<T, M> rendererAcc = (LivingEntityRendererAccessor<T, M>) renderer;
 		M model = renderer.getModel();
 
+		Map<String, Matrix4f> neutralModelMats = collectNeutralModelMats(entity, model);
 		poseModelForCurrentFrame(entity, renderer, 1.0F);
 
 		float scale = entity.getScale();
@@ -295,12 +299,17 @@ public final class ModelRigExtractor {
 
 		for (PartNode node : rigidNodes) {
 			Vector3f comLocal = new Vector3f(node.minLocal).add(node.maxLocal).mul(0.5f);
+			node.comLocal.set(comLocal);
 			Vector3f halfExtents = new Vector3f(node.maxLocal).sub(node.minLocal).mul(0.5f);
 			Vector3f pivotOffsetLocal = new Vector3f(comLocal).negate();
 
 			Matrix4f worldMat = new Matrix4f(spawnMat).mul(node.modelPivotMat);
 			Vector3f pivotWorld = worldMat.getTranslation(new Vector3f()).add(entityOrigin);
 			Quaternionf rotWorld = extractRotation(worldMat);
+			Matrix4f neutralMat = neutralModelMats.get(node.name);
+			node.neutralWorldRot = neutralMat != null
+				? extractRotation(new Matrix4f(spawnMat).mul(neutralMat))
+				: new Quaternionf(rotWorld);
 			Vector3f comWorld = rotWorld.transform(comLocal, new Vector3f()).add(pivotWorld);
 
 			float roleDensity = switch (node.role) {
@@ -331,7 +340,7 @@ public final class ModelRigExtractor {
 			partScaleByName.put(node.name, limbScale);
 		}
 
-		// Connect every non-core rigid body via anatomical joint
+		// Connect every non-core rigid body via anatomical joint (using neutral pose as limit reference)
 		for (PartNode node : rigidNodes) {
 			if (node == coreNode || node.rigidBody == null) {
 				continue;
@@ -341,16 +350,70 @@ public final class ModelRigExtractor {
 				continue;
 			}
 
-			Vector3f anchorWorld = node.rigidBody.getPivotWorldPos(new Vector3f());
-			Vector3f twistAxisWorld = new Vector3f(node.rigidBody.pos).sub(anchorWorld);
-			if (twistAxisWorld.lengthSquared() < 1e-5f) {
-				twistAxisWorld.set(0.0f, -1.0f, 0.0f);
+			// Detect limbs whose ModelPart pivot lies at torso midline outside their cube geometry (e.g. Iron Golem arms)
+			float limbHx = (node.maxLocal.x - node.minLocal.x) * 0.5f;
+			boolean offCenterX = (node.role == RigidBodyPart.PartRole.ARM || node.role == RigidBodyPart.PartRole.LEG)
+				&& (node.minLocal.x > limbHx * 0.5f || node.maxLocal.x < -limbHx * 0.5f);
+			Vector3f anchorLocalInNode;
+			if (offCenterX) {
+				float centerX = (node.minLocal.x + node.maxLocal.x) * 0.5f;
+				float centerZ = (node.minLocal.z + node.maxLocal.z) * 0.5f;
+				anchorLocalInNode = new Vector3f(centerX * 0.92f, 0.0f, centerZ);
 			} else {
-				twistAxisWorld.normalize();
+				anchorLocalInNode = new Vector3f(0.0f, 0.0f, 0.0f);
 			}
 
-			RagdollJoint joint = createAnatomicalJoint(parentRig.rigidBody, node.rigidBody, anchorWorld, twistAxisWorld, archetype);
+			Vector3f anchorWorld = node.rigidBody.rot
+				.transform(new Vector3f(anchorLocalInNode).sub(node.comLocal))
+				.add(node.rigidBody.pos);
+
+			Vector3f shaftRefLocal = offCenterX
+				? new Vector3f(node.comLocal.x, 0.0f, node.comLocal.z)
+				: new Vector3f(0.0f, 0.0f, 0.0f);
+			Vector3f twistLocal = new Vector3f(node.comLocal).sub(shaftRefLocal);
+			if (twistLocal.lengthSquared() < 1e-5f) {
+				twistLocal.set(0.0f, 1.0f, 0.0f);
+			} else {
+				twistLocal.normalize();
+			}
+
+			Vector3f twistAxisWorld = node.rigidBody.rot.transform(twistLocal, new Vector3f()).normalize();
+			Vector3f neutralTwistAxisWorld = node.neutralWorldRot.transform(twistLocal, new Vector3f()).normalize();
+
+			RagdollJoint joint = createAnatomicalJoint(
+				parentRig.rigidBody,
+				node.rigidBody,
+				anchorWorld,
+				twistAxisWorld,
+				parentRig.neutralWorldRot,
+				node.neutralWorldRot,
+				neutralTwistAxisWorld,
+				archetype
+			);
 			sim.addJoint(joint);
+		}
+
+		// Couple biped legs through the pelvis so neither lateral splits nor front/back scissors exceed natural spread
+		if (archetype == RigArchetype.HUMANOID || archetype == RigArchetype.VILLAGER || archetype == RigArchetype.IRON_GOLEM) {
+			PartNode leftLeg = allNodes.get("left_leg");
+			PartNode rightLeg = allNodes.get("right_leg");
+			if (leftLeg != null && rightLeg != null && leftLeg.rigidBody != null && rightLeg.rigidBody != null
+				&& coreNode != null && coreNode.rigidBody != null) {
+				float maxSpread = archetype == RigArchetype.IRON_GOLEM ? 0.56f : 0.64f;
+				Vector3f neutralLegAxisWorld = leftLeg.neutralWorldRot
+					.transform(new Vector3f(0.0f, 1.0f, 0.0f), new Vector3f())
+					.normalize();
+				sim.addLimbSpreadConstraint(new RagdollSimulation.LimbSpreadConstraint(
+					leftLeg.rigidBody,
+					rightLeg.rigidBody,
+					coreNode.rigidBody,
+					leftLeg.neutralWorldRot,
+					rightLeg.neutralWorldRot,
+					coreNode.neutralWorldRot,
+					neutralLegAxisWorld,
+					maxSpread
+				));
+			}
 		}
 
 		if (archetype == RigArchetype.SPIDER) {
@@ -371,6 +434,74 @@ public final class ModelRigExtractor {
 		int modelTint = translucent ? 654311423 : -1;
 
 		return new ExtractedRig(sim, renderBaseInv, partOrder, modelPartsByName, partScaleByName, syncedSiblings, baseRenderType, modelTint);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <T extends LivingEntity, M extends EntityModel<T>> Map<String, Matrix4f> collectNeutralModelMats(
+		T entity,
+		M model
+	) {
+		ModelRigHelper.resetModelPoses(model);
+		model.attackTime = 0.0F;
+		model.riding = false;
+		model.young = entity.isBaby();
+		if (model instanceof HumanoidModel<?> h) {
+			h.crouching = false;
+			h.swimAmount = 0.0F;
+			h.leftArmPose = HumanoidModel.ArmPose.EMPTY;
+			h.rightArmPose = HumanoidModel.ArmPose.EMPTY;
+		}
+		model.setupAnim(entity, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F);
+
+		List<ModelRigHelper.TopLevelPart> sections = ModelRigHelper.getTopLevelParts(model, entity.isBaby());
+		Map<String, Matrix4f> mats = new LinkedHashMap<>();
+		for (int i = 0; i < sections.size(); i++) {
+			ModelRigHelper.TopLevelPart sec = sections.get(i);
+			String lower = sec.name().toLowerCase(Locale.ROOT);
+			if (!"root".equals(lower) && ModelRigHelper.overlayParentName(lower) != null) {
+				continue;
+			}
+			Matrix4f groupMat = new Matrix4f()
+				.scale(sec.groupScale(), sec.groupScale(), sec.groupScale())
+				.translate(sec.groupOffsetBlocks().x, sec.groupOffsetBlocks().y, sec.groupOffsetBlocks().z);
+			collectNeutralRecursive(sec.name(), sec.part(), null, groupMat, mats);
+		}
+		return mats;
+	}
+
+	private static void collectNeutralRecursive(
+		String name,
+		ModelPart part,
+		String parentRigidName,
+		Matrix4f parentModelMat,
+		Map<String, Matrix4f> outMats
+	) {
+		if (!part.visible) {
+			return;
+		}
+		Matrix4f localMat = new Matrix4f()
+			.translate(part.x / 16.0f, part.y / 16.0f, part.z / 16.0f)
+			.rotateZYX(part.zRot, part.yRot, part.xRot);
+		Matrix4f thisModelMat = new Matrix4f(parentModelMat).mul(localMat);
+
+		String lower = name.toLowerCase(Locale.ROOT);
+		boolean attachToParent = parentRigidName != null
+			&& !"root".equals(parentRigidName)
+			&& (classifyRole(parentRigidName.toLowerCase(Locale.ROOT)) == RigidBodyPart.PartRole.HEAD || isRigidAttachment(lower));
+		if (attachToParent) {
+			Map<String, ModelPart> children = ((ModelPartAccessor) (Object) part).kineticRagdoll$getChildren();
+			for (Map.Entry<String, ModelPart> entry : children.entrySet()) {
+				collectNeutralRecursive(entry.getKey(), entry.getValue(), parentRigidName, thisModelMat, outMats);
+			}
+			return;
+		}
+
+		String uniqueKey = outMats.containsKey(name) ? (parentRigidName != null ? parentRigidName + "/" + name : name) : name;
+		outMats.put(uniqueKey, thisModelMat);
+		Map<String, ModelPart> children = ((ModelPartAccessor) (Object) part).kineticRagdoll$getChildren();
+		for (Map.Entry<String, ModelPart> entry : children.entrySet()) {
+			collectNeutralRecursive(entry.getKey(), entry.getValue(), uniqueKey, thisModelMat, outMats);
+		}
 	}
 
 	@SuppressWarnings("unchecked")
@@ -667,6 +798,9 @@ public final class ModelRigExtractor {
 		RigidBodyPart child,
 		Vector3f anchorWorld,
 		Vector3f twistAxisWorld,
+		Quaternionf neutralParentRot,
+		Quaternionf neutralChildRot,
+		Vector3f neutralTwistAxisWorld,
 		RigArchetype archetype
 	) {
 		String lower = child.name.toLowerCase(Locale.ROOT);
@@ -676,6 +810,7 @@ public final class ModelRigExtractor {
 			case HEAD -> {
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
+					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-0.62f, 0.72f, -0.52f, 0.52f, -0.75f, 0.75f,
 					0.90f, 0.90f
 				);
@@ -684,14 +819,16 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.IRON_GOLEM) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						-1.65f, 0.65f,
-						isLeft ? -1.35f : -0.45f, isLeft ? 0.45f : 1.35f,
-						-0.50f, 0.50f,
-						0.80f, 0.95f
+						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
+						-1.38f, 0.55f,
+						isLeft ? -0.58f : -0.14f, isLeft ? 0.14f : 0.58f,
+						-0.30f, 0.30f,
+						0.90f, 1.04f
 					);
 				}
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
+					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-2.05f, 0.72f,
 					isLeft ? -1.85f : -0.55f, isLeft ? 0.55f : 1.85f,
 					-0.75f, 0.75f,
@@ -702,6 +839,7 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.SPIDER) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
+						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-0.72f, 0.72f, -0.65f, 0.65f, -0.28f, 0.28f,
 						0.78f, 1.15f
 					);
@@ -709,21 +847,24 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.QUADRUPED || archetype == RigArchetype.CREEPER) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
+						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-1.12f, 1.02f, -0.32f, 0.32f, -0.22f, 0.22f,
 						0.78f, 0.96f
 					);
 				}
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					-1.46f, 0.38f,
-					isLeft ? -0.22f : -0.07f, isLeft ? 0.07f : 0.22f,
-					-0.18f, 0.18f,
-					0.82f, 1.02f
+					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
+					-1.12f, 0.22f,
+					isLeft ? -0.17f : -0.04f, isLeft ? 0.04f : 0.17f,
+					-0.14f, 0.14f,
+					0.86f, 1.06f
 				);
 			}
 			case WING -> {
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
+					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-0.85f, 0.85f, -1.20f, 1.20f, -0.40f, 0.40f,
 					0.48f, 0.78f
 				);
@@ -731,6 +872,7 @@ public final class ModelRigExtractor {
 			case TAIL -> {
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
+					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-0.95f, 0.95f, -0.85f, 0.85f, -0.45f, 0.45f,
 					0.42f, 0.75f
 				);
@@ -739,6 +881,7 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.SPIDER && lower.equals("body1")) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
+						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-0.38f, 0.45f, -0.38f, 0.38f, -0.25f, 0.25f,
 						1.35f, 1.12f
 					);
@@ -746,12 +889,14 @@ public final class ModelRigExtractor {
 				if (lower.equals("arms")) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
+						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-0.45f, 0.35f, -0.30f, 0.30f, -0.25f, 0.25f,
 						1.10f, 0.95f
 					);
 				}
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
+					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-0.75f, 0.75f, -0.65f, 0.65f, -0.45f, 0.45f,
 					0.75f, 0.88f
 				);

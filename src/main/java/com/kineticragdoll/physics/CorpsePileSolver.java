@@ -188,11 +188,12 @@ public final class CorpsePileSolver {
 				solveCorpsePair(pair.simA, pair.simB, h, record);
 			}
 		}
-		// Final world floor projection prevents lower stacked corpses from ever dipping below solid blocks
+		// Final world floor projection + anatomical joint re-lock prevents bottom corpses from dipping or hips splays
 		for (int i = 0; i < n; i++) {
 			RagdollSimulation sim = sims.get(i);
 			if (!sim.isSleeping()) {
 				sim.solveSubstepBlockContacts(h, false);
+				sim.solveSubstepLocalConstraints(h);
 			}
 		}
 

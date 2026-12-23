@@ -15,8 +15,95 @@ import org.joml.Vector3f;
  * point-of-impact momentum conservation.
  */
 public final class RagdollSimulation {
+	/**
+	 * Direct pelvic/limb pair spread limiter preventing ugly lateral or scissor splits
+	 * while leaving natural open stances and symmetric hip flexion completely free.
+	 */
+	public static final class LimbSpreadConstraint {
+		public final RigidBodyPart partA;
+		public final RigidBodyPart partB;
+		public final RigidBodyPart parentBody;
+		public final Vector3f axisLocalA = new Vector3f();
+		public final Vector3f axisLocalB = new Vector3f();
+		public final Vector3f fallbackAxisLocalParent = new Vector3f(1.0f, 0.0f, 0.0f);
+		public final float maxAngleRad;
+
+		private final Vector3f dA = new Vector3f();
+		private final Vector3f dB = new Vector3f();
+		private final Vector3f n = new Vector3f();
+		private final Vector3f tmpA = new Vector3f();
+		private final Vector3f tmpB = new Vector3f();
+		private final Matrix3f invIA = new Matrix3f();
+		private final Matrix3f invIB = new Matrix3f();
+
+		public LimbSpreadConstraint(
+			RigidBodyPart partA,
+			RigidBodyPart partB,
+			RigidBodyPart parentBody,
+			Quaternionf neutralRotA,
+			Quaternionf neutralRotB,
+			Quaternionf neutralParentRot,
+			Vector3f neutralAxisWorld,
+			float maxAngleRad
+		) {
+			this.partA = partA;
+			this.partB = partB;
+			this.parentBody = parentBody;
+			Vector3f axisW = new Vector3f(neutralAxisWorld);
+			if (axisW.lengthSquared() < 1e-6f) {
+				axisW.set(0.0f, -1.0f, 0.0f);
+			} else {
+				axisW.normalize();
+			}
+			(neutralRotA != null ? neutralRotA : partA.rot).transformInverse(axisW, this.axisLocalA).normalize();
+			(neutralRotB != null ? neutralRotB : partB.rot).transformInverse(axisW, this.axisLocalB).normalize();
+			(neutralParentRot != null ? neutralParentRot : parentBody.rot).transformInverse(new Vector3f(1.0f, 0.0f, 0.0f), this.fallbackAxisLocalParent).normalize();
+			this.maxAngleRad = Math.max(0.15f, maxAngleRad);
+		}
+
+		public void solve(float dt) {
+			this.partA.rot.transform(this.axisLocalA, this.dA).normalize();
+			this.partB.rot.transform(this.axisLocalB, this.dB).normalize();
+			float dot = Math.max(-1.0f, Math.min(1.0f, this.dA.dot(this.dB)));
+			float angle = (float) Math.acos(dot);
+			float excess = angle - this.maxAngleRad;
+			if (excess <= 1e-4f) {
+				return;
+			}
+
+			this.n.set(this.dA).cross(this.dB);
+			float nLenSq = this.n.lengthSquared();
+			if (nLenSq < 1e-7f) {
+				this.parentBody.rot.transform(this.fallbackAxisLocalParent, this.n);
+				nLenSq = this.n.lengthSquared();
+			}
+			if (nLenSq < 1e-7f) {
+				return;
+			}
+			this.n.div((float) Math.sqrt(nLenSq));
+
+			this.partA.computeWorldInvInertia(this.invIA);
+			this.partB.computeWorldInvInertia(this.invIB);
+			this.invIA.transform(this.n, this.tmpA);
+			this.invIB.transform(this.n, this.tmpB);
+
+			float wA = this.n.dot(this.tmpA);
+			float wB = this.n.dot(this.tmpB);
+			float alpha = 1.6e-7f / (dt * dt);
+			float denom = wA + wB + alpha;
+			if (denom < 1e-9f) {
+				return;
+			}
+
+			float lambda = excess / denom;
+			this.partA.applyWorldRotationDelta(lambda * this.tmpA.x, lambda * this.tmpA.y, lambda * this.tmpA.z);
+			this.partB.applyWorldRotationDelta(-lambda * this.tmpB.x, -lambda * this.tmpB.y, -lambda * this.tmpB.z);
+		}
+	}
+
 	private final List<RigidBodyPart> parts = new ArrayList<>();
 	private final List<RagdollJoint> joints = new ArrayList<>();
+	private final List<LimbSpreadConstraint> spreadConstraints = new ArrayList<>();
 	private final Set<Long> connectedPairs = new HashSet<>();
 	private final List<WorldCollider.ColliderBox> cachedColliders = new ArrayList<>(64);
 	private final List<ObbAabbContactSolver.ContactPoint> stepContacts = new ArrayList<>(32);
@@ -78,6 +165,10 @@ public final class RagdollSimulation {
 	public void addJoint(RagdollJoint joint) {
 		this.joints.add(joint);
 		this.connectedPairs.add(pairKey(joint.parent.index, joint.child.index));
+	}
+
+	public void addLimbSpreadConstraint(LimbSpreadConstraint constraint) {
+		this.spreadConstraints.add(constraint);
 	}
 
 	public void ignoreSelfCollision(int indexA, int indexB) {
@@ -289,41 +380,41 @@ public final class RagdollSimulation {
 
 			if (isExplosion) {
 				if (role == RigidBodyPart.PartRole.ARM) {
-					float flare = (joint.child.name.contains("left") ? -1.0f : 1.0f) * (0.45f + 0.25f * rng.nextFloat());
+					float flare = (joint.child.name.contains("left") ? -1.0f : 1.0f) * (0.35f + 0.20f * rng.nextFloat());
 					joint.reflexBias.rotateXYZ(-0.35f, 0.0f, flare);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(0.25f, 0.0f, (rng.nextFloat() - 0.5f) * 0.06f);
+					joint.reflexBias.rotateXYZ(-0.26f, 0.0f, (rng.nextFloat() - 0.5f) * 0.04f);
 				}
 				continue;
 			}
 
 			if (hitHeightRatio > 0.72f) {
-				// Headshot: head snaps away from blow, arms flare defensively, knees/hips buckle
+				// Headshot: head snaps away from blow, arms flare defensively, knees/hips buckle forward
 				if (role == RigidBodyPart.PartRole.HEAD) {
 					float pitch = forwardDot >= 0.0f ? -0.42f : 0.42f;
 					joint.reflexBias.rotateXYZ(pitch, sideSign * 0.18f, sideSign * 0.14f);
 				} else if (role == RigidBodyPart.PartRole.ARM) {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
-					joint.reflexBias.rotateXYZ(-0.45f, 0.0f, sign * 0.38f);
+					joint.reflexBias.rotateXYZ(-0.45f, 0.0f, sign * 0.34f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(0.32f + 0.12f * rng.nextFloat(), 0.0f, sideSign * 0.04f);
+					joint.reflexBias.rotateXYZ(-0.26f - 0.10f * rng.nextFloat(), 0.0f, sideSign * 0.03f);
 				}
 			} else if (hitHeightRatio >= 0.38f) {
-				// Body / chest shot: hunch forward toward impact, arms curl inward slightly, legs give out
+				// Body / chest shot: hunch forward toward impact, arms curl inward slightly, legs flex slightly forward
 				if (role == RigidBodyPart.PartRole.HEAD) {
 					joint.reflexBias.rotateXYZ(0.35f, sideSign * 0.15f, 0.0f);
 				} else if (role == RigidBodyPart.PartRole.ARM) {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
 					joint.reflexBias.rotateXYZ(-0.55f, sign * 0.28f, -sign * 0.15f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(0.38f, 0.0f, 0.04f * (rng.nextFloat() - 0.5f));
+					joint.reflexBias.rotateXYZ(-0.30f, 0.0f, 0.03f * (rng.nextFloat() - 0.5f));
 				}
 			} else {
-				// Low hit / slump: head droops, legs buckle unevenly
+				// Low hit / slump: head droops, legs buckle naturally
 				if (role == RigidBodyPart.PartRole.HEAD) {
 					joint.reflexBias.rotateXYZ(0.42f, 0.0f, sideSign * 0.20f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(0.45f, 0.0f, sideSign * 0.04f);
+					joint.reflexBias.rotateXYZ(-0.36f, 0.0f, sideSign * 0.03f);
 				} else if (role == RigidBodyPart.PartRole.ARM) {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
 					joint.reflexBias.rotateXYZ(-0.20f, 0.0f, sign * 0.18f);
@@ -444,8 +535,8 @@ public final class RagdollSimulation {
 		prepareSubstepPredict(h, collider);
 		int iters = this.config.solverIterations();
 		for (int iter = 0; iter < iters; iter++) {
-			solveSubstepLocalConstraints(h);
 			solveSubstepBlockContacts(h, iter == 0);
+			solveSubstepLocalConstraints(h);
 		}
 		deriveSubstepVelocitiesAndDamping(h);
 		solveSubstepBlockVelocitiesAndRecordImpacts(h);
@@ -534,6 +625,9 @@ public final class RagdollSimulation {
 	void solveSubstepLocalConstraints(float h) {
 		float muscleTone = getCurrentMuscleTone();
 		solveSelfCollisions(h);
+		for (int s = 0; s < this.spreadConstraints.size(); s++) {
+			this.spreadConstraints.get(s).solve(h);
+		}
 		for (int j = 0; j < this.joints.size(); j++) {
 			this.joints.get(j).solvePositionAndAngles(h, muscleTone, this.config.residualJointStiffness());
 		}

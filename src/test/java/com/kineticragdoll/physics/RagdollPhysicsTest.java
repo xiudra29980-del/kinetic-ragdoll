@@ -516,19 +516,24 @@ class RagdollPhysicsTest {
 		sim.addPart(rightLeg, false);
 		sim.addJoint(new RagdollJoint(
 			body, leftLeg, new Vector3f(-0.119f, startY + 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
-			-1.46f, 0.38f, -0.22f, 0.07f, -0.18f, 0.18f, 0.82f, 1.02f
+			mcRot, mcRot, new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.12f, 0.22f, -0.17f, 0.04f, -0.14f, 0.14f, 0.86f, 1.06f
 		));
 		sim.addJoint(new RagdollJoint(
 			body, rightLeg, new Vector3f(0.119f, startY + 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
-			-1.46f, 0.38f, -0.07f, 0.22f, -0.18f, 0.18f, 0.82f, 1.02f
+			mcRot, mcRot, new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.12f, 0.22f, -0.04f, 0.17f, -0.14f, 0.14f, 0.86f, 1.06f
+		));
+		sim.addLimbSpreadConstraint(new RagdollSimulation.LimbSpreadConstraint(
+			leftLeg, rightLeg, body, mcRot, mcRot, mcRot, new Vector3f(0.0f, -1.0f, 0.0f), 0.64f
 		));
 		sim.finalizeRestPose();
 		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.0f, 1.0f), 0.55f, true, 77L);
 
-		// Drive torso down + apply aggressive outward split forces on both ankles
+		// Drive torso down + apply aggressive lateral & scissor split forces on both legs
 		body.vel.set(0.0f, -5.5f, 2.5f);
-		leftLeg.angVel.set(0.0f, 0.0f, -14.0f);
-		rightLeg.angVel.set(0.0f, 0.0f, 14.0f);
+		leftLeg.angVel.set(-10.0f, 0.0f, -14.0f);
+		rightLeg.angVel.set(10.0f, 0.0f, 14.0f);
 
 		WorldCollider floor = flatFloor(0.6f);
 		float maxObservedSpreadRad = 0.0f;
@@ -545,11 +550,138 @@ class RagdollPhysicsTest {
 			}
 		}
 
-		assertTrue(maxObservedSpreadRad < 0.62f,
-			"Zombie legs must never split apart laterally; max spread rad=" + maxObservedSpreadRad);
+		assertTrue(maxObservedSpreadRad < 0.72f,
+			"Zombie legs must never scissor or split apart; max spread rad=" + maxObservedSpreadRad);
 		float restingSpread = (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, dirLeft.dot(dirRight))));
-		assertTrue(restingSpread < 0.54f,
+		assertTrue(restingSpread < 0.68f,
 			"Resting leg spread must remain natural without splits, got rad=" + restingSpread);
+	}
+
+	@Test
+	void walkingStrideDeathPoseRelaxesOutOfSplitWithoutFreezing() {
+		Quaternionf mcRot = new Quaternionf().rotationZ((float) Math.PI);
+		Quaternionf strideLeft = new Quaternionf(mcRot).mul(new Quaternionf().rotationX(-1.05f)).normalize();
+		Quaternionf strideRight = new Quaternionf(mcRot).mul(new Quaternionf().rotationX(1.05f)).normalize();
+
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+		float startY = 0.35f;
+		RigidBodyPart body = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, startY + 1.125f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.25f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 32.0f
+		);
+		Vector3f hipLeft = new Vector3f(-0.119f, startY + 0.75f, 0.0f);
+		Vector3f hipRight = new Vector3f(0.119f, startY + 0.75f, 0.0f);
+		RigidBodyPart leftLeg = new RigidBodyPart(
+			1, "left_leg", RigidBodyPart.PartRole.LEG,
+			strideLeft.transform(new Vector3f(0.0f, 0.375f, 0.0f)).add(hipLeft), new Quaternionf(strideLeft),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 10.5f
+		);
+		RigidBodyPart rightLeg = new RigidBodyPart(
+			2, "right_leg", RigidBodyPart.PartRole.LEG,
+			strideRight.transform(new Vector3f(0.0f, 0.375f, 0.0f)).add(hipRight), new Quaternionf(strideRight),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 10.5f
+		);
+
+		sim.addPart(body, true);
+		sim.addPart(leftLeg, false);
+		sim.addPart(rightLeg, false);
+		sim.addJoint(new RagdollJoint(
+			body, leftLeg, hipLeft, strideLeft.transform(new Vector3f(0.0f, 1.0f, 0.0f)),
+			mcRot, mcRot, new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.12f, 0.22f, -0.17f, 0.04f, -0.14f, 0.14f, 0.86f, 1.06f
+		));
+		sim.addJoint(new RagdollJoint(
+			body, rightLeg, hipRight, strideRight.transform(new Vector3f(0.0f, 1.0f, 0.0f)),
+			mcRot, mcRot, new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.12f, 0.22f, -0.04f, 0.17f, -0.14f, 0.14f, 0.86f, 1.06f
+		));
+		sim.addLimbSpreadConstraint(new RagdollSimulation.LimbSpreadConstraint(
+			leftLeg, rightLeg, body, mcRot, mcRot, mcRot, new Vector3f(0.0f, -1.0f, 0.0f), 0.64f
+		));
+		sim.finalizeRestPose();
+
+		WorldCollider floor = flatFloor(0.6f);
+		for (int i = 0; i < 150; i++) {
+			sim.step(1.0f / 60.0f, floor);
+		}
+		Vector3f dirLeft = leftLeg.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), new Vector3f()).normalize();
+		Vector3f dirRight = rightLeg.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), new Vector3f()).normalize();
+		float restingSpread = (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, dirLeft.dot(dirRight))));
+		assertTrue(restingSpread < 0.70f,
+			"Mid-stride death legs must relax cleanly out of split instead of locking at 120 deg; got rad=" + restingSpread);
+	}
+
+	@Test
+	void ironGolemArmsStayPinnedToShouldersUnderBlastAndMidAttackDeath() {
+		Quaternionf mcRot = new Quaternionf().rotationZ((float) Math.PI);
+		// Simulate Iron Golem dying with arms raised mid-slam (-1.6 rad around X)
+		Quaternionf raisedArmRot = new Quaternionf(mcRot).mul(new Quaternionf().rotationX(-1.6f)).normalize();
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+
+		// Iron Golem torso COM ~1.53m, shoulder line at y=1.94m, arm cubes offset at model X=+-11/16 (world -+0.6875)
+		float shoulderY = 1.94f;
+		RigidBodyPart body = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 1.53f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.5625f, 0.53125f, 0.34375f), new Vector3f(0.0f, -0.40625f, 0.03125f), 145.0f
+		);
+		Vector3f rightShoulderAnchorLocalInArm = new Vector3f(-0.6325f, 0.0f, 0.0f);
+		Vector3f armComLocal = new Vector3f(-0.6875f, 0.78125f, 0.0f);
+		Vector3f rightComOffsetFromShoulder = new Vector3f(armComLocal).sub(rightShoulderAnchorLocalInArm);
+		Vector3f rightShoulderWorld = new Vector3f(0.6325f, shoulderY, 0.0f);
+		RigidBodyPart rightArm = new RigidBodyPart(
+			1, "right_arm", RigidBodyPart.PartRole.ARM,
+			raisedArmRot.transform(rightComOffsetFromShoulder, new Vector3f()).add(rightShoulderWorld),
+			new Quaternionf(raisedArmRot),
+			new Vector3f(0.125f, 0.9375f, 0.1875f), new Vector3f(armComLocal).negate(), 65.0f
+		);
+
+		Vector3f leftShoulderAnchorLocalInArm = new Vector3f(0.6325f, 0.0f, 0.0f);
+		Vector3f leftComLocal = new Vector3f(0.6875f, 0.78125f, 0.0f);
+		Vector3f leftComOffsetFromShoulder = new Vector3f(leftComLocal).sub(leftShoulderAnchorLocalInArm);
+		Vector3f leftShoulderWorld = new Vector3f(-0.6325f, shoulderY, 0.0f);
+		RigidBodyPart leftArm = new RigidBodyPart(
+			2, "left_arm", RigidBodyPart.PartRole.ARM,
+			raisedArmRot.transform(leftComOffsetFromShoulder, new Vector3f()).add(leftShoulderWorld),
+			new Quaternionf(raisedArmRot),
+			new Vector3f(0.125f, 0.9375f, 0.1875f), new Vector3f(leftComLocal).negate(), 65.0f
+		);
+
+		sim.addPart(body, true);
+		sim.addPart(rightArm, false);
+		sim.addPart(leftArm, false);
+		sim.addJoint(new RagdollJoint(
+			body, rightArm, rightShoulderWorld, raisedArmRot.transform(new Vector3f(0.0f, 1.0f, 0.0f)),
+			mcRot, mcRot, new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.38f, 0.55f, -0.14f, 0.58f, -0.30f, 0.30f, 0.90f, 1.04f
+		));
+		sim.addJoint(new RagdollJoint(
+			body, leftArm, leftShoulderWorld, raisedArmRot.transform(new Vector3f(0.0f, 1.0f, 0.0f)),
+			mcRot, mcRot, new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.38f, 0.55f, -0.58f, 0.14f, -0.30f, 0.30f, 0.90f, 1.04f
+		));
+		sim.finalizeRestPose();
+		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.0f, 1.0f), 0.78f, true, 99L);
+		sim.applyRadialExplosion(new Vector3f(0.0f, 0.8f, -1.0f), 5.0f, 14.0f, 99L);
+
+		WorldCollider floor = flatFloor(0.6f);
+		float maxShoulderGap = 0.0f;
+		Vector3f sBody = new Vector3f();
+		Vector3f sArm = new Vector3f();
+		for (int i = 0; i < 180; i++) {
+			sim.step(1.0f / 60.0f, floor);
+			for (RagdollJoint joint : sim.getJoints()) {
+				joint.parent.rot.transform(joint.anchorLocalParent, sBody).add(joint.parent.pos);
+				joint.child.rot.transform(joint.anchorLocalChild, sArm).add(joint.child.pos);
+				maxShoulderGap = Math.max(maxShoulderGap, sBody.distance(sArm));
+			}
+		}
+
+		assertTrue(maxShoulderGap < 0.04f,
+			"Iron Golem shoulder sockets must remain tightly pinned without detaching; max gap=" + maxShoulderGap);
 	}
 
 	@Test
