@@ -315,7 +315,7 @@ public final class CorpsePileSolver {
 					if (denom < 1e-9f) {
 						continue;
 					}
-					float lambda = depth / denom;
+					float lambda = Math.min(depth, 0.06f) / denom;
 
 					if (invMassScaleA > 0.0f) {
 						float lA = lambda * invMassScaleA;
@@ -677,6 +677,7 @@ public final class CorpsePileSolver {
 		RagdollSimulation target = sims.get(targetIdx);
 		Aabb tb = bounds.get(targetIdx);
 		List<RigidBodyPart> tParts = target.getParts();
+		Matrix3f mat = new Matrix3f();
 
 		for (int j = 0; j < sims.size(); j++) {
 			if (j == targetIdx) {
@@ -689,17 +690,19 @@ public final class CorpsePileSolver {
 			List<RigidBodyPart> oParts = other.getParts();
 			for (int a = 0; a < tParts.size(); a++) {
 				RigidBodyPart pa = tParts.get(a);
-				float probeMinY = pa.pos.y - pa.boundingRadius - 0.14f;
-				float probeMaxY = pa.pos.y;
+				float whyA = RagdollSimulation.computeWorldHalfY(pa, mat);
+				float probeMinY = pa.pos.y - whyA - 0.10f;
+				float probeMaxY = pa.pos.y + whyA;
 				for (int b = 0; b < oParts.size(); b++) {
 					RigidBodyPart pb = oParts.get(b);
-					if (pb.pos.y > probeMaxY) {
+					float whyB = RagdollSimulation.computeWorldHalfY(pb, mat);
+					if (pb.pos.y - whyB > probeMaxY) {
 						continue;
 					}
 					float dx = pa.pos.x - pb.pos.x;
 					float dz = pa.pos.z - pb.pos.z;
 					float horizSum = pa.boundingRadius + pb.boundingRadius + 0.08f;
-					if (dx * dx + dz * dz <= horizSum * horizSum && pb.pos.y + pb.boundingRadius >= probeMinY) {
+					if (dx * dx + dz * dz <= horizSum * horizSum && pb.pos.y + whyB >= probeMinY) {
 						return true;
 					}
 				}

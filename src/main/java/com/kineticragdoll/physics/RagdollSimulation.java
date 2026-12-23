@@ -401,23 +401,43 @@ public final class RagdollSimulation {
 	}
 
 	private boolean isStillSupported(WorldCollider collider) {
+		float totalMass = getTotalMass();
+		float supportedMass = 0.0f;
+		boolean rootSupported = false;
+		Matrix3f mat = new Matrix3f();
+
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart p = this.parts.get(i);
 			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z);
 			if (fluid.submergedFactor() > 0.15f) {
 				return false;
 			}
-			double probeMinY = p.pos.y - p.boundingRadius - 0.08;
-			double probeMaxY = p.pos.y + p.boundingRadius;
+			mat.set(p.rot);
+			float whx = Math.abs(mat.m00) * p.halfExtents.x + Math.abs(mat.m10) * p.halfExtents.y + Math.abs(mat.m20) * p.halfExtents.z;
+			float why = Math.abs(mat.m01) * p.halfExtents.x + Math.abs(mat.m11) * p.halfExtents.y + Math.abs(mat.m21) * p.halfExtents.z;
+			float whz = Math.abs(mat.m02) * p.halfExtents.x + Math.abs(mat.m12) * p.halfExtents.y + Math.abs(mat.m22) * p.halfExtents.z;
+			double probeMinY = p.pos.y - why - 0.07;
+			double probeMaxY = p.pos.y + why;
 			for (int b = 0; b < this.cachedColliders.size(); b++) {
 				WorldCollider.ColliderBox box = this.cachedColliders.get(b);
-				if (box.intersects(p.pos.x - p.boundingRadius, probeMinY, p.pos.z - p.boundingRadius,
-					p.pos.x + p.boundingRadius, probeMaxY, p.pos.z + p.boundingRadius)) {
-					return true;
+				if (box.intersects(p.pos.x - whx, probeMinY, p.pos.z - whz,
+					p.pos.x + whx, probeMaxY, p.pos.z + whz)) {
+					supportedMass += p.mass;
+					if (p == this.rootPart || p.role == RigidBodyPart.PartRole.CORE) {
+						rootSupported = true;
+					}
+					break;
 				}
 			}
 		}
-		return false;
+		return rootSupported || supportedMass >= totalMass * 0.55f;
+	}
+
+	static float computeWorldHalfY(RigidBodyPart p, Matrix3f scratch) {
+		scratch.set(p.rot);
+		return Math.abs(scratch.m01) * p.halfExtents.x
+			+ Math.abs(scratch.m11) * p.halfExtents.y
+			+ Math.abs(scratch.m21) * p.halfExtents.z;
 	}
 
 	private void stepSubstep(float h, WorldCollider collider) {
