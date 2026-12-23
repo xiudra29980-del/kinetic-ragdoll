@@ -61,6 +61,23 @@ public abstract class LivingEntityRendererMixin<T extends LivingEntity, M extend
 		method = "render(Lnet/minecraft/world/entity/LivingEntity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
 		at = @At(
 			value = "INVOKE",
+			target = "Lnet/minecraft/client/model/EntityModel;prepareMobModel(Lnet/minecraft/world/entity/Entity;FFF)V",
+			shift = At.Shift.BEFORE
+		)
+	)
+	private void kineticRagdoll$snapshotCleanModelBeforeCorpsePose(
+		T entity, float entityYaw, float partialTick, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight, CallbackInfo ci
+	) {
+		RagdollRenderContext.ActiveRender active = RagdollRenderContext.current();
+		if (active != null) {
+			active.snapshotModelIfAbsent(this.model);
+		}
+	}
+
+	@Inject(
+		method = "render(Lnet/minecraft/world/entity/LivingEntity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
+		at = @At(
+			value = "INVOKE",
 			target = "Lnet/minecraft/client/model/EntityModel;setupAnim(Lnet/minecraft/world/entity/Entity;FFFFF)V",
 			shift = At.Shift.AFTER
 		)

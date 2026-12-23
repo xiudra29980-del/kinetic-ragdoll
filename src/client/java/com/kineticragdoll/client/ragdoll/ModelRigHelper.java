@@ -2,12 +2,15 @@ package com.kineticragdoll.client.ragdoll;
 
 import com.kineticragdoll.client.mixin.AgeableHierarchicalModelAccessor;
 import com.kineticragdoll.client.mixin.AgeableListModelAccessor;
+import com.kineticragdoll.client.mixin.ModelPartAccessor;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.model.AgeableHierarchicalModel;
 import net.minecraft.client.model.AgeableListModel;
@@ -121,6 +124,49 @@ public final class ModelRigHelper {
 			}
 		}
 		return out;
+	}
+
+	/**
+	 * Returns every unique ModelPart reachable on a Model (sections, recursive children, and fields).
+	 */
+	public static List<ModelPart> collectAllUniqueParts(Model model) {
+		List<ModelPart> result = new ArrayList<>();
+		if (model == null) {
+			return result;
+		}
+		Set<ModelPart> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		List<TopLevelPart> sections = getTopLevelParts(model, false);
+		for (int i = 0; i < sections.size(); i++) {
+			collectPartsRecursive(sections.get(i).part(), visited, result);
+		}
+		for (Field f : getPartFields(model.getClass()).values()) {
+			try {
+				Object val = f.get(model);
+				if (val instanceof ModelPart mp) {
+					collectPartsRecursive(mp, visited, result);
+				}
+			} catch (IllegalAccessException ignored) {
+			}
+		}
+		return result;
+	}
+
+	public static void resetModelPoses(Model model) {
+		List<ModelPart> parts = collectAllUniqueParts(model);
+		for (int i = 0; i < parts.size(); i++) {
+			parts.get(i).resetPose();
+		}
+	}
+
+	private static void collectPartsRecursive(ModelPart part, Set<ModelPart> visited, List<ModelPart> out) {
+		if (part == null || !visited.add(part)) {
+			return;
+		}
+		out.add(part);
+		Map<String, ModelPart> children = ((ModelPartAccessor) (Object) part).kineticRagdoll$getChildren();
+		for (ModelPart child : children.values()) {
+			collectPartsRecursive(child, visited, out);
+		}
 	}
 
 	private static IdentityHashMap<ModelPart, String> resolvePartNames(Model model) {

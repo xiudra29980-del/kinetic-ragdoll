@@ -381,6 +381,7 @@ public final class ModelRigExtractor {
 	) {
 		LivingEntityRendererAccessor<T, M> rendererAcc = (LivingEntityRendererAccessor<T, M>) renderer;
 		M model = renderer.getModel();
+		ModelRigHelper.resetModelPoses(model);
 		model.attackTime = rendererAcc.kineticRagdoll$invokeGetAttackAnim(entity, partialTick);
 		model.riding = entity.isPassenger();
 		model.young = entity.isBaby();
