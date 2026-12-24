@@ -134,7 +134,7 @@ public final class ModelRigExtractor {
 		Map<String, Matrix4f> neutralModelMats = collectNeutralModelMats(entity, model);
 		poseModelForCurrentFrame(entity, renderer, 1.0F);
 
-		float scale = entity.getScale();
+		float scale = 1.0F;
 		// Build M_renderBase (without bodyRot / deathTime / isUpsideDown)
 		PoseStack baseStack = new PoseStack();
 		baseStack.scale(scale, scale, scale);
@@ -569,14 +569,14 @@ public final class ModelRigExtractor {
 			float f = entity.getEyeHeight(Pose.STANDING) - 0.1F;
 			stack.translate(-entity.getBedOrientation().getStepX() * f, 0.0F, -entity.getBedOrientation().getStepZ() * f);
 		}
-		float scale = entity.getScale();
+		float scale = 1.0F;
 		stack.scale(scale, scale, scale);
 		float bodyRot = Mth.rotLerp(partialTick, entity.yBodyRotO, entity.yBodyRot);
 		float bob = rendererAcc.kineticRagdoll$invokeGetBob(entity, partialTick);
 		int savedDeathTime = entity.deathTime;
 		entity.deathTime = 0;
 		try {
-			rendererAcc.kineticRagdoll$invokeSetupRotations(entity, stack, bob, bodyRot, partialTick, scale);
+			rendererAcc.kineticRagdoll$invokeSetupRotations(entity, stack, bob, bodyRot, partialTick);
 		} finally {
 			entity.deathTime = savedDeathTime;
 		}

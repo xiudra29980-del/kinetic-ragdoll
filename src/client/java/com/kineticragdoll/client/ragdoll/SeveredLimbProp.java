@@ -192,7 +192,11 @@ public final class SeveredLimbProp {
 		poseStack.mulPose(this.body.rot);
 		poseStack.scale(this.rendererScale, this.rendererScale, this.rendererScale);
 		VertexConsumer vc = bufferSource.getBuffer(this.renderType);
-		this.detachedModelPart.render(poseStack, vc, light, OverlayTexture.NO_OVERLAY, this.tintColor);
+		float a = ((this.tintColor >>> 24) & 0xFF) / 255.0f;
+		float r = ((this.tintColor >>> 16) & 0xFF) / 255.0f;
+		float g = ((this.tintColor >>> 8) & 0xFF) / 255.0f;
+		float b = (this.tintColor & 0xFF) / 255.0f;
+		this.detachedModelPart.render(poseStack, vc, light, OverlayTexture.NO_OVERLAY, r, g, b, a);
 		poseStack.popPose();
 
 		for (int i = 0; i < this.attachedArrows.size(); i++) {

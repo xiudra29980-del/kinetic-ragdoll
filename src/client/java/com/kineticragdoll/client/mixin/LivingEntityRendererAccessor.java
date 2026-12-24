@@ -15,7 +15,7 @@ public interface LivingEntityRendererAccessor<T extends LivingEntity, M extends 
 	void kineticRagdoll$invokeScale(T entity, PoseStack poseStack, float partialTick);
 
 	@Invoker("setupRotations")
-	void kineticRagdoll$invokeSetupRotations(T entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale);
+	void kineticRagdoll$invokeSetupRotations(T entity, PoseStack poseStack, float bob, float bodyRot, float partialTick);
 
 	@Invoker("isBodyVisible")
 	boolean kineticRagdoll$invokeIsBodyVisible(T entity);

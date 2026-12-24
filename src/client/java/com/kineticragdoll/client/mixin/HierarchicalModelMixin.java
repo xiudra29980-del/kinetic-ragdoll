@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class HierarchicalModelMixin<E extends Entity> extends EntityModel<E> {
 	@Inject(method = "renderToBuffer", at = @At("HEAD"))
 	private void kineticRagdoll$applyPoseBeforeLayerRender(
-		PoseStack poseStack, VertexConsumer vertexConsumer, int packedLight, int packedOverlay, int color, CallbackInfo ci
+		PoseStack poseStack, VertexConsumer vertexConsumer, int packedLight, int packedOverlay, float red, float green, float blue, float alpha, CallbackInfo ci
 	) {
 		RagdollPoseSnapshot pose = RagdollRenderContext.currentPose();
 		if (pose != null) {

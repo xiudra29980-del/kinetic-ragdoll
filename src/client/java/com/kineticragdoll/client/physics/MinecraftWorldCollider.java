@@ -31,12 +31,27 @@ public final class MinecraftWorldCollider implements WorldCollider {
 		double maxZ,
 		List<ColliderBox> out
 	) {
+		if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+			|| !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) {
+			return;
+		}
 		int x0 = Mth.floor(minX);
 		int y0 = Mth.floor(minY);
 		int z0 = Mth.floor(minZ);
 		int x1 = Mth.floor(maxX);
 		int y1 = Mth.floor(maxY);
 		int z1 = Mth.floor(maxZ);
+		if ((x1 - x0) > 48 || (y1 - y0) > 48 || (z1 - z0) > 48) {
+			int cx = (x0 + x1) >> 1;
+			int cy = (y0 + y1) >> 1;
+			int cz = (z0 + z1) >> 1;
+			x0 = Math.max(x0, cx - 16);
+			x1 = Math.min(x1, cx + 16);
+			y0 = Math.max(y0, cy - 16);
+			y1 = Math.min(y1, cy + 16);
+			z0 = Math.max(z0, cz - 16);
+			z1 = Math.min(z1, cz + 16);
+		}
 
 		for (int bx = x0; bx <= x1; bx++) {
 			for (int bz = z0; bz <= z1; bz++) {

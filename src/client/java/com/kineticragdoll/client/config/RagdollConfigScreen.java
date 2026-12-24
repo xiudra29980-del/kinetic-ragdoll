@@ -9,13 +9,17 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.ContainerObjectSelectionList;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.gui.screens.options.OptionsSubScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
@@ -25,15 +29,29 @@ import org.jetbrains.annotations.Nullable;
  * Native vanilla-styled settings menu for Kinetic Ragdoll, accessible via hotkey (K),
  * /ragdoll command, or Mod Menu's configuration button.
  */
-public final class RagdollConfigScreen extends OptionsSubScreen {
+public final class RagdollConfigScreen extends Screen {
+	private final @Nullable Screen lastScreen;
 	private final List<Runnable> syncCallbacks = new ArrayList<>();
+	private @Nullable WidgetList list;
 
 	public RagdollConfigScreen(@Nullable Screen lastScreen) {
-		super(lastScreen, Minecraft.getInstance().options, Component.translatable("kinetic_ragdoll.screen.title"));
+		super(Component.translatable("kinetic_ragdoll.screen.title"));
+		this.lastScreen = lastScreen;
 	}
 
 	@Override
-	protected void addOptions() {
+	protected void init() {
+		this.list = new WidgetList(this.minecraft, this.width, this.height, 32, this.height - 32, 25);
+		addOptions();
+		this.addRenderableWidget(this.list);
+		this.addRenderableWidget(
+			Button.builder(CommonComponents.GUI_DONE, btn -> onClose())
+				.bounds(this.width / 2 - 100, this.height - 26, 200, 20)
+				.build()
+		);
+	}
+
+	private void addOptions() {
 		if (this.list == null) {
 			return;
 		}
@@ -135,9 +153,18 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 	}
 
 	@Override
+	public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+		this.renderBackground(guiGraphics);
+		super.render(guiGraphics, mouseX, mouseY, partialTick);
+		guiGraphics.drawCenteredString(this.font, this.title, this.width / 2, 12, 0xFFFFFF);
+	}
+
+	@Override
 	public void onClose() {
 		RagdollConfig.get().save();
-		super.onClose();
+		if (this.minecraft != null) {
+			this.minecraft.setScreen(this.lastScreen);
+		}
 	}
 
 	private void syncAll() {
@@ -148,7 +175,7 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 
 	private CycleButton<Boolean> boolButton(String key, Supplier<Boolean> getter, Consumer<Boolean> setter) {
 		CycleButton<Boolean> button = CycleButton.onOffBuilder(getter.get())
-			.create(Component.translatable(key), (btn, val) -> {
+			.create(0, 0, 150, 20, Component.translatable(key), (btn, val) -> {
 				setter.accept(val);
 				RagdollConfig.get().save();
 			});
@@ -172,7 +199,7 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 			.withValues(PhysicsConfig.Preset.values())
 			.withInitialValue(cfg.preset)
 			.withTooltip(preset -> Tooltip.create(Component.translatable("kinetic_ragdoll.preset." + preset.name().toLowerCase(Locale.ROOT) + ".tip")))
-			.create(Component.translatable("kinetic_ragdoll.option.preset"), (btn, val) -> {
+			.create(0, 0, 150, 20, Component.translatable("kinetic_ragdoll.option.preset"), (btn, val) -> {
 				cfg.applyPreset(val);
 				syncAll();
 			});
@@ -186,7 +213,7 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 				Component.translatable("kinetic_ragdoll.option.blood_colors.red")
 			)
 			.withInitialValue(cfg.realisticMobBloodColors)
-			.create(Component.translatable("kinetic_ragdoll.option.blood_colors"), (btn, val) -> {
+			.create(0, 0, 150, 20, Component.translatable("kinetic_ragdoll.option.blood_colors"), (btn, val) -> {
 				cfg.realisticMobBloodColors = val;
 				cfg.save();
 			});
@@ -219,6 +246,80 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		RagdollSlider slider = new RagdollSlider(key, min, max, step, pattern, getter, setter, percentScale);
 		this.syncCallbacks.add(slider::syncFromConfig);
 		return slider;
+	}
+
+	private static final class WidgetList extends ContainerObjectSelectionList<WidgetList.Row> {
+		WidgetList(Minecraft minecraft, int width, int height, int y0, int y1, int itemHeight) {
+			super(minecraft, width, height, y0, y1, itemHeight);
+			this.centerListVertically = false;
+		}
+
+		void addSmall(AbstractWidget left, @Nullable AbstractWidget right) {
+			this.addEntry(new Row(left, right));
+		}
+
+		@Override
+		public int getRowWidth() {
+			return 310;
+		}
+
+		@Override
+		protected int getScrollbarPosition() {
+			return this.width / 2 + 165;
+		}
+
+		private static final class Row extends ContainerObjectSelectionList.Entry<Row> {
+			private final List<AbstractWidget> children = new ArrayList<>(2);
+			private final AbstractWidget left;
+			private final @Nullable AbstractWidget right;
+
+			Row(AbstractWidget left, @Nullable AbstractWidget right) {
+				this.left = left;
+				this.children.add(left);
+				this.right = right;
+				if (right != null) {
+					this.children.add(right);
+				}
+			}
+
+			@Override
+			public void render(
+				GuiGraphics guiGraphics,
+				int index,
+				int top,
+				int leftX,
+				int width,
+				int height,
+				int mouseX,
+				int mouseY,
+				boolean hovered,
+				float partialTick
+			) {
+				if (this.right == null && this.left.getWidth() > 200) {
+					this.left.setX(leftX + (width - this.left.getWidth()) / 2);
+				} else {
+					this.left.setX(leftX);
+				}
+				this.left.setY(top);
+				this.left.render(guiGraphics, mouseX, mouseY, partialTick);
+
+				if (this.right != null) {
+					this.right.setX(leftX + 160);
+					this.right.setY(top);
+					this.right.render(guiGraphics, mouseX, mouseY, partialTick);
+				}
+			}
+
+			@Override
+			public List<? extends GuiEventListener> children() {
+				return this.children;
+			}
+
+			@Override
+			public List<? extends NarratableEntry> narratables() {
+				return this.children;
+			}
+		}
 	}
 
 	private static final class RagdollSlider extends AbstractSliderButton {

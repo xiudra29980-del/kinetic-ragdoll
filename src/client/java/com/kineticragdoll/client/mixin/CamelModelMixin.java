@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class CamelModelMixin<T extends Camel> extends HierarchicalModel<T> {
 	@Inject(method = "renderToBuffer", at = @At("HEAD"), cancellable = true)
 	private void kineticRagdoll$applyPoseAndBabyScale(
-		PoseStack poseStack, VertexConsumer vertexConsumer, int packedLight, int packedOverlay, int color, CallbackInfo ci
+		PoseStack poseStack, VertexConsumer vertexConsumer, int packedLight, int packedOverlay, float red, float green, float blue, float alpha, CallbackInfo ci
 	) {
 		RagdollPoseSnapshot pose = RagdollRenderContext.currentPose();
 		if (pose == null) {
@@ -27,7 +27,7 @@ public abstract class CamelModelMixin<T extends Camel> extends HierarchicalModel
 		if (this.young) {
 			poseStack.pushPose();
 			poseStack.scale(0.45F, 0.45F, 0.45F);
-			this.root().render(poseStack, vertexConsumer, packedLight, packedOverlay, color);
+			this.root().render(poseStack, vertexConsumer, packedLight, packedOverlay, red, green, blue, alpha);
 			poseStack.popPose();
 			ci.cancel();
 		}

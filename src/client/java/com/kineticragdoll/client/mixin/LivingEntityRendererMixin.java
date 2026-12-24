@@ -26,7 +26,7 @@ public abstract class LivingEntityRendererMixin<T extends LivingEntity, M extend
 
 	@Inject(method = "setupRotations", at = @At("HEAD"), cancellable = true)
 	private void kineticRagdoll$cancelVanillaDeathRotation(
-		T entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, float scale, CallbackInfo ci
+		T entity, PoseStack poseStack, float bob, float bodyRot, float partialTick, CallbackInfo ci
 	) {
 		if (RagdollRenderContext.isActive()) {
 			ci.cancel();
@@ -37,13 +37,6 @@ public abstract class LivingEntityRendererMixin<T extends LivingEntity, M extend
 	private void kineticRagdoll$hideCorpseNameplate(T entity, CallbackInfoReturnable<Boolean> cir) {
 		if (RagdollRenderContext.isActive()) {
 			cir.setReturnValue(false);
-		}
-	}
-
-	@Inject(method = "getShadowRadius(Lnet/minecraft/world/entity/LivingEntity;)F", at = @At("HEAD"), cancellable = true)
-	private void kineticRagdoll$hideCorpseCircleShadow(T entity, CallbackInfoReturnable<Float> cir) {
-		if (RagdollRenderContext.isActive()) {
-			cir.setReturnValue(0.0F);
 		}
 	}
 

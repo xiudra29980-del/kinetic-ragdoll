@@ -1,9 +1,9 @@
 package com.kineticragdoll.client.blood;
 
 import com.kineticragdoll.client.ragdoll.RigidItemProp;
-import net.minecraft.tags.EntityTypeTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.MobType;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.animal.Chicken;
 import net.minecraft.world.entity.animal.Cow;
@@ -68,10 +68,10 @@ public enum GibProfile {
 		if (entity instanceof Zombie) {
 			return ZOMBIE_UNDEAD;
 		}
-		if (entity.getType().is(EntityTypeTags.UNDEAD)) {
+		if (entity.getMobType() == MobType.UNDEAD) {
 			return GENERIC_UNDEAD;
 		}
-		if (entity.getType().is(EntityTypeTags.ARTHROPOD)) {
+		if (entity.getMobType() == MobType.ARTHROPOD) {
 			return ARTHROPOD;
 		}
 		if (entity instanceof EnderMan || entity instanceof Endermite || entity instanceof Shulker) {

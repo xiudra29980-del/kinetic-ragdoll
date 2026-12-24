@@ -11,17 +11,18 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 public class KineticRagdollClient implements ClientModInitializer {
 	private static KeyMapping openMenuKey;
 	private static boolean pendingOpenConfigScreen;
+	private static ClientLevel lastWorld;
 
 	@Override
 	public void onInitializeClient() {
@@ -47,15 +48,20 @@ public class KineticRagdollClient implements ClientModInitializer {
 		});
 
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
-			client.execute(() -> RagdollManager.getInstance().clearAll())
-		);
-		ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) ->
-			RagdollManager.getInstance().clearAll()
+			client.execute(() -> {
+				lastWorld = null;
+				RagdollManager.getInstance().clearAll();
+			})
 		);
 
-		WorldRenderEvents.BEFORE_ENTITIES.register(context ->
-			RagdollManager.getInstance().stepFrame(context.world())
-		);
+		WorldRenderEvents.BEFORE_ENTITIES.register(context -> {
+			ClientLevel world = context.world();
+			if (lastWorld != world) {
+				lastWorld = world;
+				RagdollManager.getInstance().clearAll();
+			}
+			RagdollManager.getInstance().stepFrame(world);
+		});
 		WorldRenderEvents.AFTER_ENTITIES.register(context ->
 			RagdollManager.getInstance().renderWorld(
 				context.world(),

@@ -142,7 +142,11 @@ public final class BloodPool {
 		// Subtle coagulation darkening over first 10 seconds
 		float coag = Mth.clamp(this.ageSeconds / 10.0f, 0.0f, 1.0f);
 		float dark = Mth.lerp(coag, 1.0f, 0.68f);
-		int color = FastColor.ARGB32.colorFromFloat(finalAlpha, this.profile.r() * dark, this.profile.g() * dark, this.profile.b() * dark);
+		int alphaInt = Mth.clamp(Math.round(finalAlpha * 255.0f), 0, 255);
+		int redInt = Mth.clamp(Math.round(this.profile.r() * dark * 255.0f), 0, 255);
+		int greenInt = Mth.clamp(Math.round(this.profile.g() * dark * 255.0f), 0, 255);
+		int blueInt = Mth.clamp(Math.round(this.profile.b() * dark * 255.0f), 0, 255);
+		int color = FastColor.ARGB32.color(alphaInt, redInt, greenInt, blueInt);
 
 		ResourceLocation texId = BloodTextureRegistry.getPoolTexture(this.textureVariant);
 		VertexConsumer vc = bufferSource.getBuffer(RenderType.entityTranslucent(texId, false));
@@ -177,11 +181,12 @@ public final class BloodPool {
 		int color,
 		int light
 	) {
-		vc.addVertex(pose, x, y, z)
-			.setColor(color)
-			.setUv(u, v)
-			.setOverlay(OverlayTexture.NO_OVERLAY)
-			.setLight(light)
-			.setNormal(pose, 0.0f, 1.0f, 0.0f);
+		vc.vertex(pose.pose(), x, y, z)
+			.color(color)
+			.uv(u, v)
+			.overlayCoords(OverlayTexture.NO_OVERLAY)
+			.uv2(light)
+			.normal(pose.normal(), 0.0f, 1.0f, 0.0f)
+			.endVertex();
 	}
 }

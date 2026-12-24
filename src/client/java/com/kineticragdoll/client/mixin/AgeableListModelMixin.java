@@ -25,7 +25,7 @@ public abstract class AgeableListModelMixin<E extends net.minecraft.world.entity
 
 	@Inject(method = "renderToBuffer", at = @At("HEAD"), cancellable = true)
 	private void kineticRagdoll$applyPoseAndBabyScale(
-		PoseStack poseStack, VertexConsumer vertexConsumer, int packedLight, int packedOverlay, int color, CallbackInfo ci
+		PoseStack poseStack, VertexConsumer vertexConsumer, int packedLight, int packedOverlay, float red, float green, float blue, float alpha, CallbackInfo ci
 	) {
 		RagdollPoseSnapshot pose = RagdollRenderContext.currentPose();
 		if (pose == null) {
@@ -40,8 +40,8 @@ public abstract class AgeableListModelMixin<E extends net.minecraft.world.entity
 		float headScale = acc.kineticRagdoll$getScaleHead() ? 1.5F / acc.kineticRagdoll$getBabyHeadScale() : 1.0F;
 		float bodyScale = 1.0F / acc.kineticRagdoll$getBabyBodyScale();
 
-		kineticRagdoll$renderScaledParts(this.headParts(), headScale, poseStack, vertexConsumer, packedLight, packedOverlay, color);
-		kineticRagdoll$renderScaledParts(this.bodyParts(), bodyScale, poseStack, vertexConsumer, packedLight, packedOverlay, color);
+		kineticRagdoll$renderScaledParts(this.headParts(), headScale, poseStack, vertexConsumer, packedLight, packedOverlay, red, green, blue, alpha);
+		kineticRagdoll$renderScaledParts(this.bodyParts(), bodyScale, poseStack, vertexConsumer, packedLight, packedOverlay, red, green, blue, alpha);
 		ci.cancel();
 	}
 
@@ -53,7 +53,10 @@ public abstract class AgeableListModelMixin<E extends net.minecraft.world.entity
 		VertexConsumer vertexConsumer,
 		int packedLight,
 		int packedOverlay,
-		int color
+		float red,
+		float green,
+		float blue,
+		float alpha
 	) {
 		for (ModelPart part : parts) {
 			float sx = part.xScale;
@@ -63,7 +66,7 @@ public abstract class AgeableListModelMixin<E extends net.minecraft.world.entity
 			part.yScale = sy * groupScale;
 			part.zScale = sz * groupScale;
 			try {
-				part.render(poseStack, vertexConsumer, packedLight, packedOverlay, color);
+				part.render(poseStack, vertexConsumer, packedLight, packedOverlay, red, green, blue, alpha);
 			} finally {
 				part.xScale = sx;
 				part.yScale = sy;

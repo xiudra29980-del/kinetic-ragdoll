@@ -2,6 +2,13 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.4.3+1.20.1] - 2026-12-24
+### Added
+- **Minecraft 1.20.1 (Fabric) Port**: Full feature parity with v1.4.3 including 6-DOF articulated physics, pelvic anti-split constraints, OBB multi-corpse stacking, water buoyancy & sinking, live stuck arrows, weapon disarming, GTA IV blood mist & clipped pools, Half-Life 1 species-accurate gibbing, layered impact/plate-armor audio, and the in-game `K` / Mod Menu settings UI (adapted for Java 17 & `1.20.1` rendering/entity APIs).
+
+### Fixed
+- **1.20.1 Knockback Motion Packet Scaling & Bounds Guard**: Fixed `ClientboundSetEntityMotionPacket` `1/8000` velocity unit decoding on `1.20.1` and added finite/bounds guards in `RagdollSimulation` and `MinecraftWorldCollider` to prevent extreme-impulse render thread stalls.
+
 ## [1.4.0] - 2026-12-23
 ### Added
 - **In-Game Settings Screen (`RagdollConfigScreen`)**: Added a full vanilla-styled scrollable configuration screen with section headers, presets, live sliders, toggles, Reset Defaults, and Clear All Corpses—accessible anytime via **`K`** hotkey (configurable in Controls), **`/ragdoll`** / **`/ragdoll menu`**, or **Mod Menu**'s Config button (Mod Menu remains optional).

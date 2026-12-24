@@ -36,7 +36,7 @@ public class ClientPacketListenerMixin {
 		if (this.level != null) {
 			RagdollManager.getInstance().recordMotionPacket(
 				packet.getId(),
-				new Vec3(packet.getXa(), packet.getYa(), packet.getZa())
+				new Vec3(packet.getXa() / 8000.0, packet.getYa() / 8000.0, packet.getZa() / 8000.0)
 			);
 		}
 	}

@@ -443,7 +443,12 @@ public final class RagdollSimulation {
 		float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart p = this.parts.get(i);
-			float pad = p.boundingRadius + 0.35f + p.vel.length() * dt;
+			if (!Float.isFinite(p.pos.x) || !Float.isFinite(p.pos.y) || !Float.isFinite(p.pos.z)) {
+				continue;
+			}
+			float speed = p.vel.length();
+			float stepTravel = Float.isFinite(speed) ? Math.min(8.0f, speed * dt) : 0.0f;
+			float pad = p.boundingRadius + 0.35f + stepTravel;
 			minX = Math.min(minX, p.pos.x - pad);
 			minY = Math.min(minY, p.pos.y - pad - 0.15f);
 			minZ = Math.min(minZ, p.pos.z - pad);
@@ -452,7 +457,9 @@ public final class RagdollSimulation {
 			maxZ = Math.max(maxZ, p.pos.z + pad);
 		}
 		this.cachedColliders.clear();
-		collider.collectBlockColliders(minX, minY, minZ, maxX, maxY, maxZ, this.cachedColliders);
+		if (Float.isFinite(minX) && Float.isFinite(maxX) && minX <= maxX) {
+			collider.collectBlockColliders(minX, minY, minZ, maxX, maxY, maxZ, this.cachedColliders);
+		}
 	}
 
 	boolean isSupportedByWorld(WorldCollider collider) {

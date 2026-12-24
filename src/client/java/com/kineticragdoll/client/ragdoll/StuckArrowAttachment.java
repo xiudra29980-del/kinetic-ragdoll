@@ -150,11 +150,12 @@ public final class StuckArrowAttachment {
 		int nz,
 		int light
 	) {
-		vc.addVertex(pose, (float) x, (float) y, (float) z)
-			.setColor(-1)
-			.setUv(u, v)
-			.setOverlay(OverlayTexture.NO_OVERLAY)
-			.setLight(light)
-			.setNormal(pose, (float) nx, (float) nz, (float) ny);
+		vc.vertex(pose.pose(), (float) x, (float) y, (float) z)
+			.color(-1)
+			.uv(u, v)
+			.overlayCoords(OverlayTexture.NO_OVERLAY)
+			.uv2(light)
+			.normal(pose.normal(), (float) nx, (float) nz, (float) ny)
+			.endVertex();
 	}
 }

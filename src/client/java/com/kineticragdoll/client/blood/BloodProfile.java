@@ -17,7 +17,6 @@ import net.minecraft.world.entity.monster.Silverfish;
 import net.minecraft.world.entity.monster.Slime;
 import net.minecraft.world.entity.monster.Spider;
 import net.minecraft.world.entity.monster.Vex;
-import net.minecraft.world.entity.monster.breeze.Breeze;
 import net.minecraft.world.entity.monster.warden.Warden;
 
 /**
@@ -47,7 +46,6 @@ public record BloodProfile(
 			|| entity instanceof IronGolem
 			|| entity instanceof SnowGolem
 			|| entity instanceof Blaze
-			|| entity instanceof Breeze
 			|| entity instanceof Vex
 			|| entity instanceof WitherBoss
 			|| entity instanceof MagmaCube) {
