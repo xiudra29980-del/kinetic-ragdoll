@@ -856,7 +856,7 @@ public final class ModelRigExtractor {
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
 					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
-					-1.42f, 0.44f,
+					-1.42f, 0.16f,
 					isLeft ? -0.22f : -0.06f, isLeft ? 0.06f : 0.22f,
 					-0.18f, 0.18f,
 					0.64f, 0.88f
