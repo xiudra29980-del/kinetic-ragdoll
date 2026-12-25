@@ -42,6 +42,7 @@ import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.HumanoidArm;
@@ -88,8 +89,24 @@ public final class RagdollManager {
 		float hitHeightRatio = 0.55f;
 		boolean isExplosion;
 		long timestampMs;
+		long damagePacketMs;
 		long lastArrowBloodMs;
+		long lastArrowRecordMs;
 		int lastArrowEntityId = -1;
+		// Local player attack fallback when server skips DamageEventPacket/knockback (e.g. invulnerableTime lethal hit)
+		Vec3 localHitPoint;
+		Vec3 localImpactDir;
+		float localHitHeightRatio = 0.58f;
+		long localAttackMs;
+	}
+
+	private record RemovedArrowSnapshot(
+		int entityId,
+		Vec3 pos,
+		Vec3 vel,
+		StuckArrowAttachment.ArrowKind kind,
+		long timestampMs
+	) {
 	}
 
 	private static final class LingeringPool {
@@ -103,6 +120,7 @@ public final class RagdollManager {
 	}
 
 	private final Map<Integer, HitRecord> recentHits = new HashMap<>();
+	private final Map<Integer, RemovedArrowSnapshot> recentRemovedArrows = new HashMap<>();
 	private final LiveArrowTracker liveArrowTracker = new LiveArrowTracker();
 	private final Map<Integer, Long> lastCombatBloodMs = new HashMap<>();
 	private final Map<Integer, RagdollCorpse> corpsesByEntityId = new HashMap<>();
@@ -129,6 +147,7 @@ public final class RagdollManager {
 
 	public void clearAll() {
 		this.recentHits.clear();
+		this.recentRemovedArrows.clear();
 		this.liveArrowTracker.clearAll();
 		this.lastCombatBloodMs.clear();
 		this.corpsesByEntityId.clear();
@@ -259,13 +278,126 @@ public final class RagdollManager {
 		));
 	}
 
+	public void recordRemovedArrow(AbstractArrow arrow) {
+		if (arrow == null || arrow instanceof ThrownTrident) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		if (this.recentRemovedArrows.size() >= 64) {
+			this.recentRemovedArrows.values().removeIf(s -> (now - s.timestampMs()) > 600L);
+		}
+		Vec3 vel = arrow.getDeltaMovement();
+		if (vel.lengthSqr() < 1e-5) {
+			vel = new Vec3(arrow.getX() - arrow.xOld, arrow.getY() - arrow.yOld, arrow.getZ() - arrow.zOld);
+		}
+		this.recentRemovedArrows.put(
+			arrow.getId(),
+			new RemovedArrowSnapshot(
+				arrow.getId(),
+				arrow.position(),
+				vel,
+				LiveArrowTracker.classifyArrowKind(arrow),
+				now
+			)
+		);
+	}
+
+	public void recordLocalPlayerAttack(LocalPlayer player, LivingEntity victim, Vec3 hitLocation) {
+		if (!shouldRagdoll(victim) || player == null) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		HitRecord rec = this.recentHits.computeIfAbsent(victim.getId(), k -> new HitRecord());
+		rec.localAttackMs = now;
+		rec.localHitPoint = hitLocation != null
+			? clampPointToEntityBox(victim, hitLocation)
+			: victim.position().add(0.0, victim.getBbHeight() * 0.62, 0.0);
+		double relY = (rec.localHitPoint.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
+		rec.localHitHeightRatio = (float) Mth.clamp(relY, 0.05, 0.98);
+		rec.localImpactDir = computeMeleeImpactDir(player, victim);
+	}
+
+	private static Vec3 computeMeleeImpactDir(LivingEntity attacker, LivingEntity victim) {
+		Vec3 victimCenter = victim.position().add(0.0, victim.getBbHeight() * 0.5, 0.0);
+		double dx = victim.getX() - attacker.getX();
+		double dz = victim.getZ() - attacker.getZ();
+		double horizSq = dx * dx + dz * dz;
+		if (horizSq < 0.04) {
+			Vec3 look = attacker.getLookAngle();
+			dx = look.x;
+			dz = look.z;
+			horizSq = dx * dx + dz * dz;
+		}
+		if (horizSq < 1e-4) {
+			return new Vec3(0.0, 0.2, 1.0).normalize();
+		}
+		double invH = 1.0 / Math.sqrt(horizSq);
+		Vec3 raw = victimCenter.subtract(attacker.getEyePosition());
+		double rawLen = raw.length();
+		double pitchY = rawLen > 1e-3 ? Mth.clamp(raw.y / rawLen, -0.14, 0.28) : 0.12;
+		return new Vec3(dx * invH, pitchY, dz * invH).normalize();
+	}
+
+	private RemovedArrowSnapshot findMatchingRemovedArrow(LivingEntity victim, int directEntityId, long now) {
+		if (directEntityId >= 0) {
+			RemovedArrowSnapshot exact = this.recentRemovedArrows.get(directEntityId);
+			if (exact != null && (now - exact.timestampMs()) < 600L) {
+				return exact;
+			}
+		}
+		AABB expanded = victim.getBoundingBox().inflate(0.40);
+		RemovedArrowSnapshot best = null;
+		double bestDistSq = Double.POSITIVE_INFINITY;
+		for (RemovedArrowSnapshot snap : this.recentRemovedArrows.values()) {
+			if ((now - snap.timestampMs()) > 350L) {
+				continue;
+			}
+			Vec3 dir = snap.vel().lengthSqr() > 1e-5 ? snap.vel().normalize() : new Vec3(0.0, 0.0, 1.0);
+			Vec3 p0 = snap.pos().subtract(dir.scale(2.0));
+			Vec3 p1 = snap.pos().add(dir.scale(1.6));
+			if (expanded.contains(snap.pos()) || expanded.clip(p0, p1).isPresent()) {
+				double dSq = snap.pos().distanceToSqr(victim.position().add(0.0, victim.getBbHeight() * 0.5, 0.0));
+				if (dSq < bestDistSq) {
+					bestDistSq = dSq;
+					best = snap;
+				}
+			}
+		}
+		return best;
+	}
+
+	private static StuckArrowAttachment.ArrowKind inferHeldArrowKind(Entity attacker) {
+		if (attacker instanceof LivingEntity le) {
+			ItemStack off = le.getOffhandItem();
+			if (off.is(Items.SPECTRAL_ARROW)) {
+				return StuckArrowAttachment.ArrowKind.SPECTRAL;
+			}
+			if (off.is(Items.TIPPED_ARROW)) {
+				return StuckArrowAttachment.ArrowKind.TIPPED;
+			}
+			ItemStack main = le.getMainHandItem();
+			if (main.is(Items.SPECTRAL_ARROW)) {
+				return StuckArrowAttachment.ArrowKind.SPECTRAL;
+			}
+			if (main.is(Items.TIPPED_ARROW)) {
+				return StuckArrowAttachment.ArrowKind.TIPPED;
+			}
+		}
+		return StuckArrowAttachment.ArrowKind.NORMAL;
+	}
+
 	public void recordDamage(LivingEntity victim, DamageSource source) {
+		recordDamage(victim, source, -1);
+	}
+
+	public void recordDamage(LivingEntity victim, DamageSource source, int directEntityId) {
 		if (!shouldRagdoll(victim)) {
 			return;
 		}
 		long now = System.currentTimeMillis();
 		HitRecord rec = this.recentHits.computeIfAbsent(victim.getId(), k -> new HitRecord());
 		rec.timestampMs = now;
+		rec.damagePacketMs = now;
 		rec.isExplosion = source.is(DamageTypeTags.IS_EXPLOSION);
 
 		Vec3 victimCenter = victim.position().add(0.0, victim.getBbHeight() * 0.5, 0.0);
@@ -274,8 +406,15 @@ public final class RagdollManager {
 
 		Entity direct = source.getDirectEntity();
 		Entity attacker = source.getEntity();
-		boolean isArrowHit = (direct instanceof AbstractArrow && !(direct instanceof ThrownTrident))
-			|| source.is(DamageTypeTags.IS_PROJECTILE);
+		boolean isTrident = direct instanceof ThrownTrident || source.is(DamageTypes.TRIDENT);
+		boolean isArrowDamage = !isTrident
+			&& ((direct instanceof AbstractArrow) || source.is(DamageTypes.ARROW));
+		boolean isProjectileBlood = isArrowDamage || (!isTrident && source.is(DamageTypeTags.IS_PROJECTILE));
+
+		RemovedArrowSnapshot removedArrow = null;
+		if (isArrowDamage && !(direct instanceof AbstractArrow)) {
+			removedArrow = findMatchingRemovedArrow(victim, directEntityId, now);
+		}
 
 		if (rec.isExplosion && sourcePos != null) {
 			rec.impactDir = victimCenter.subtract(sourcePos).normalize();
@@ -297,6 +436,35 @@ public final class RagdollManager {
 			rec.hitPoint = surfaceHit.orElseGet(() -> clampPointToEntityBox(victim, direct.position()));
 			double relY = (rec.hitPoint.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
 			rec.hitHeightRatio = (float) Mth.clamp(relY, 0.05, 0.98);
+		} else if (removedArrow != null) {
+			Vec3 vel = removedArrow.vel();
+			rec.impactDir = vel.lengthSqr() > 1e-4
+				? vel.normalize()
+				: (attacker != null && victimCenter.distanceToSqr(attacker.getEyePosition()) > 1e-4
+					? victimCenter.subtract(attacker.getEyePosition()).normalize()
+					: new Vec3(0.0, -0.1, 1.0).normalize());
+			Vec3 rayStart = removedArrow.pos().subtract(rec.impactDir.scale(1.4));
+			Vec3 rayEnd = removedArrow.pos().add(rec.impactDir.scale(1.6));
+			Optional<Vec3> surfaceHit = victim.getBoundingBox().inflate(0.10).clip(rayStart, rayEnd);
+			Vec3 arrowPos = removedArrow.pos();
+			rec.hitPoint = surfaceHit.orElseGet(() -> clampPointToEntityBox(victim, arrowPos));
+			double relY = (rec.hitPoint.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
+			rec.hitHeightRatio = (float) Mth.clamp(relY, 0.05, 0.98);
+		} else if (isArrowDamage && attacker instanceof LivingEntity shooter) {
+			Vec3 eye = shooter.getEyePosition();
+			Vec3 look = shooter.getLookAngle();
+			Optional<Vec3> boxHit = victim.getBoundingBox().inflate(0.18).clip(eye, eye.add(look.scale(64.0)));
+			if (boxHit.isPresent()) {
+				rec.hitPoint = boxHit.get();
+				rec.impactDir = look.normalize();
+			} else {
+				rec.hitPoint = victimCenter.add(0.0, victim.getBbHeight() * 0.12, 0.0);
+				rec.impactDir = victimCenter.subtract(eye).lengthSqr() > 1e-4
+					? victimCenter.subtract(eye).normalize()
+					: look.normalize();
+			}
+			double relY = (rec.hitPoint.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
+			rec.hitHeightRatio = (float) Mth.clamp(relY, 0.05, 0.98);
 		} else {
 			LivingEntity meleeAttacker = direct instanceof LivingEntity le ? le : (attacker instanceof LivingEntity le2 ? le2 : null);
 			if (meleeAttacker != null) {
@@ -311,7 +479,7 @@ public final class RagdollManager {
 					rec.hitPoint = victimCenter.add(0.0, victim.getBbHeight() * 0.15, 0.0);
 					rec.hitHeightRatio = 0.62f;
 				}
-				rec.impactDir = victimCenter.subtract(meleeAttacker.position()).normalize();
+				rec.impactDir = computeMeleeImpactDir(meleeAttacker, victim);
 			} else if (sourcePos != null) {
 				rec.impactDir = victimCenter.subtract(sourcePos).normalize();
 				rec.hitPoint = victimCenter;
@@ -321,25 +489,29 @@ public final class RagdollManager {
 
 		RagdollConfig cfg = RagdollConfig.get();
 
-		// Record stuck arrow hit coordinates in victim-local horizontal frame so arrows stick live and persist onto death rig.
-		// ThrownTrident extends AbstractArrow in 1.21.x, so explicitly exclude tridents from leaving stuck arrows.
-		if (cfg.stuckArrowsEnabled && !(victim instanceof Player)
-			&& direct instanceof AbstractArrow arrow && !(direct instanceof ThrownTrident)) {
+		if (cfg.stuckArrowsEnabled && !(victim instanceof Player) && isArrowDamage) {
 			Vec3 hitWorld = rec.hitPoint != null ? rec.hitPoint : victimCenter;
 			Vec3 dirWorld = rec.impactDir != null ? rec.impactDir : new Vec3(0.0, -0.2, 1.0);
-			this.liveArrowTracker.recordHit(victim, arrow, hitWorld, dirWorld, now);
+			StuckArrowAttachment.ArrowKind kind;
+			if (direct instanceof AbstractArrow arrow) {
+				kind = LiveArrowTracker.classifyArrowKind(arrow);
+			} else if (removedArrow != null) {
+				kind = removedArrow.kind();
+			} else {
+				kind = inferHeldArrowKind(attacker);
+			}
+			this.liveArrowTracker.recordHit(victim, kind, hitWorld, dirWorld, now);
+			rec.lastArrowRecordMs = now;
 		}
 
-		// Spawn crisp localized arrow-hit blood mist (including lethal arrows and rapid shots)
-		// or restrained vanilla-style ballistic fluid droplets for melee kinetic hits.
 		if (cfg.bloodEnabled && cfg.combatBloodEnabled && cfg.bloodMistEnabled
 			&& isKineticBloodDamage(source) && victim.level() instanceof ClientLevel level) {
 			BloodProfile profile = BloodProfile.forEntity(victim, cfg.realisticMobBloodColors);
 			if (profile.hasBlood()) {
 				Vec3 hp = rec.hitPoint != null ? rec.hitPoint : victimCenter;
 				Vec3 idir = rec.impactDir != null ? rec.impactDir : new Vec3(0.0, 0.25, 0.0);
-				if (isArrowHit) {
-					int arrowId = direct != null ? direct.getId() : -1;
+				if (isProjectileBlood) {
+					int arrowId = direct != null ? direct.getId() : directEntityId;
 					boolean distinctArrow = arrowId != -1 && arrowId != rec.lastArrowEntityId;
 					if (distinctArrow || (now - rec.lastArrowBloodMs) >= ARROW_BLOOD_COOLDOWN_MS) {
 						rec.lastArrowBloodMs = now;
@@ -534,6 +706,56 @@ public final class RagdollManager {
 			float hitRatio = recent ? rec.hitHeightRatio : 0.55f;
 			boolean isExplosion = recent && rec.isExplosion;
 
+			boolean usedLocalAttackFallback = false;
+			if (!isExplosion && rec != null && rec.localImpactDir != null
+				&& (now - rec.localAttackMs) < 420L
+				&& rec.damagePacketMs < rec.localAttackMs - 40L) {
+				impactDir.set((float) rec.localImpactDir.x, (float) rec.localImpactDir.y, (float) rec.localImpactDir.z);
+				hitRatio = rec.localHitHeightRatio;
+				usedLocalAttackFallback = true;
+			}
+
+			Vec3 strayArrowHitPoint = null;
+			if (!isExplosion && cfg.stuckArrowsEnabled && !(entity instanceof Player)
+				&& (rec == null || (now - rec.lastArrowRecordMs) > 200L)) {
+				RemovedArrowSnapshot strayArrow = findMatchingRemovedArrow(entity, -1, now);
+				if (strayArrow == null && mc.level != null) {
+					AABB box = entity.getBoundingBox().inflate(0.35);
+					for (Entity other : mc.level.entitiesForRendering()) {
+						if (other instanceof AbstractArrow liveArrow && !(liveArrow instanceof ThrownTrident) && !liveArrow.isRemoved()) {
+							Vec3 v = liveArrow.getDeltaMovement();
+							if (v.lengthSqr() > 0.002) {
+								Vec3 d = v.normalize();
+								if (box.contains(liveArrow.position())
+									|| box.clip(liveArrow.position().subtract(d.scale(1.5)), liveArrow.position().add(d.scale(1.5))).isPresent()) {
+									strayArrow = new RemovedArrowSnapshot(
+										liveArrow.getId(), liveArrow.position(), v, LiveArrowTracker.classifyArrowKind(liveArrow), now
+									);
+									break;
+								}
+							}
+						}
+					}
+				}
+				if (strayArrow != null) {
+					Vec3 dir = strayArrow.vel().lengthSqr() > 1e-4 ? strayArrow.vel().normalize() : new Vec3(0.0, -0.15, 1.0).normalize();
+					Optional<Vec3> clip = entity.getBoundingBox().inflate(0.10).clip(
+						strayArrow.pos().subtract(dir.scale(1.5)), strayArrow.pos().add(dir.scale(1.5))
+					);
+					Vec3 strayPos = strayArrow.pos();
+					Vec3 hitW = clip.orElseGet(() -> clampPointToEntityBox(entity, strayPos));
+					this.liveArrowTracker.recordHit(entity, strayArrow.kind(), hitW, dir, now);
+					if (rec != null) {
+						rec.lastArrowRecordMs = now;
+					}
+					if (impactDir.lengthSquared() <= 1e-4f) {
+						impactDir.set((float) dir.x, (float) dir.y, (float) dir.z);
+						hitRatio = (float) Mth.clamp((hitW.y - entity.getY()) / Math.max(entity.getBbHeight(), 0.2), 0.05, 0.98);
+						strayArrowHitPoint = hitW;
+					}
+				}
+			}
+
 			Vec3 blastCenterVec = (recent && rec.sourcePos != null) ? rec.sourcePos : null;
 			if (!isExplosion && this.lastExplosionCenter != null && (now - this.lastExplosionTimestampMs) < 250L) {
 				double blastDistSq = entity.position().distanceToSqr(this.lastExplosionCenter);
@@ -551,10 +773,14 @@ public final class RagdollManager {
 
 			sim.configureEuphoriaReflex(impactDir, hitRatio, isExplosion, entity.getUUID().getLeastSignificantBits() ^ entity.tickCount);
 
-			// Add localized killing-blow torque impulse (exact 1.21.11 v1.5.2 parity)
-			Vector3f hitPoint = (recent && rec.hitPoint != null)
-				? new Vector3f((float) rec.hitPoint.x, (float) rec.hitPoint.y, (float) rec.hitPoint.z)
-				: new Vector3f((float) entity.getX(), (float) (entity.getY() + entity.getBbHeight() * hitRatio), (float) entity.getZ());
+			// Add localized killing-blow torque impulse (exact 1.21.11 parity)
+			Vector3f hitPoint = usedLocalAttackFallback && rec.localHitPoint != null
+				? new Vector3f((float) rec.localHitPoint.x, (float) rec.localHitPoint.y, (float) rec.localHitPoint.z)
+				: (strayArrowHitPoint != null
+					? new Vector3f((float) strayArrowHitPoint.x, (float) strayArrowHitPoint.y, (float) strayArrowHitPoint.z)
+					: ((recent && rec.hitPoint != null)
+						? new Vector3f((float) rec.hitPoint.x, (float) rec.hitPoint.y, (float) rec.hitPoint.z)
+						: new Vector3f((float) entity.getX(), (float) (entity.getY() + entity.getBbHeight() * hitRatio), (float) entity.getZ())));
 
 			if (impactDir.lengthSquared() > 1e-4f) {
 				Vector3f dirNorm = new Vector3f(impactDir).normalize();

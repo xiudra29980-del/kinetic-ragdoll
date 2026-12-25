@@ -6,6 +6,7 @@ import com.kineticragdoll.client.blood.BloodProfile;
 import com.kineticragdoll.client.blood.GibProfile;
 import com.kineticragdoll.client.config.RagdollConfig;
 import com.kineticragdoll.client.physics.MinecraftWorldCollider;
+import com.kineticragdoll.physics.JointSeamResolver;
 import com.kineticragdoll.physics.RagdollSimulation;
 import com.kineticragdoll.physics.RigidBodyPart;
 import com.kineticragdoll.physics.WorldCollider;
@@ -497,11 +498,12 @@ public final class RagdollCorpse {
 		outOrigin.y -= sinkY;
 
 		List<RigidBodyPart> parts = this.simulation.getParts();
+		Vector3f[] visualPivots = JointSeamResolver.computeVisualPivots(this.simulation);
 		Map<String, RagdollPoseSnapshot.PartTarget> targets = new HashMap<>((parts.size() + this.syncedSiblings.size()) * 2);
 		Vector3f tmpPivot = new Vector3f();
 		for (int i = 0; i < parts.size(); i++) {
 			RigidBodyPart p = parts.get(i);
-			p.getPivotWorldPos(tmpPivot);
+			tmpPivot.set(visualPivots[i]);
 			tmpPivot.y -= sinkY;
 			targets.put(p.name, RagdollPoseSnapshot.computeTarget(this.renderBaseInv, tmpPivot, outOrigin, p.rot));
 		}
@@ -515,7 +517,9 @@ public final class RagdollCorpse {
 					owner = this.simulation.getRootPart();
 				}
 				if (owner != null) {
-					Vector3f ownerPivot = owner.getPivotWorldPos(new Vector3f());
+					Vector3f ownerPivot = (owner.index >= 0 && owner.index < visualPivots.length)
+						? new Vector3f(visualPivots[owner.index])
+						: owner.getPivotWorldPos(new Vector3f());
 					ownerPivot.y -= sinkY;
 					owner.rot.transform(binding.localOffsetScaled(), sibPivot).add(ownerPivot);
 					targets.put(entry.getKey(), RagdollPoseSnapshot.computeTarget(this.renderBaseInv, sibPivot, outOrigin, owner.rot));

@@ -722,6 +722,63 @@ class RagdollPhysicsTest {
 	}
 
 	@Test
+	void jointSeamResolverSealsBentHipCrackWithoutMutatingPhysics() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+		Quaternionf mcRot = new Quaternionf().rotationZ((float) Math.PI);
+
+		RigidBodyPart body = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 1.125f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.25f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 32.0f
+		);
+		RigidBodyPart rightLeg = new RigidBodyPart(
+			1, "right_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(0.119f, 0.375f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 10.5f
+		);
+		sim.addPart(body, true);
+		sim.addPart(rightLeg, false);
+		sim.addJoint(new RagdollJoint(
+			body, rightLeg, new Vector3f(0.119f, 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.50f, 0.44f, -0.10f, 0.32f, -0.24f, 0.24f, 0.75f, 0.96f
+		));
+
+		float[] forwardDegs = {0.0f, 30.0f, 60.0f, 85.0f};
+		Vector3f torsoRearBottom = new Vector3f(0.119f, 0.75f, 0.125f);
+		for (float deg : forwardDegs) {
+			float rad = (float) Math.toRadians(deg);
+			Quaternionf bendWorld = new Quaternionf().rotationX(rad);
+			rightLeg.rot.set(bendWorld).mul(mcRot).normalize();
+			Vector3f pulledHip = new Vector3f(0.119f, 0.72f, 0.01f);
+			Vector3f comOffset = rightLeg.rot.transform(new Vector3f(0.0f, 0.375f, 0.0f));
+			rightLeg.pos.set(pulledHip).add(comOffset);
+
+			Vector3f savedBodyPos = new Vector3f(body.pos);
+			Vector3f savedLegPos = new Vector3f(rightLeg.pos);
+			Vector3f[] visualPivots = JointSeamResolver.computeVisualPivots(sim);
+
+			assertEquals(savedBodyPos, body.pos);
+			assertEquals(savedLegPos, rightLeg.pos);
+
+			Vector3f rearTopWorld = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, 0.125f)).add(visualPivots[1]);
+			Vector3f frontTopWorld = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, -0.125f)).add(visualPivots[1]);
+			float rearCrackDist = rearTopWorld.distance(torsoRearBottom);
+			assertTrue(rearCrackDist < 0.020f,
+				"Bent leg rear-top corner at +" + deg + " deg forward must seal tightly; gap=" + rearCrackDist);
+			assertTrue(frontTopWorld.z < 0.124f,
+				"Front-top corner at +" + deg + " deg forward must stay strictly inside torso back face; z=" + frontTopWorld.z);
+		}
+
+		Vector3f torsoFrontBottom = new Vector3f(0.119f, 0.75f, -0.125f);
+		rightLeg.rot.set(new Quaternionf().rotationX((float) Math.toRadians(-25.0f))).mul(mcRot).normalize();
+		rightLeg.pos.set(0.119f, 0.75f, 0.0f).add(rightLeg.rot.transform(new Vector3f(0.0f, 0.375f, 0.0f)));
+		Vector3f[] backPivots = JointSeamResolver.computeVisualPivots(sim);
+		Vector3f frontTopBack = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, -0.125f)).add(backPivots[1]);
+		assertTrue(frontTopBack.distance(torsoFrontBottom) < 0.015f);
+	}
+
+	@Test
 	void fromAxisAngleRadMatchesJoml1108EvaluationOrder() {
 		float[][] cases = {
 			{0.31f, -0.77f, 0.56f, 1.23f},
