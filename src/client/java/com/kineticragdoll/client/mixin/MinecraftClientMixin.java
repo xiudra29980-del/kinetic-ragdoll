@@ -4,6 +4,8 @@ import com.kineticragdoll.client.ragdoll.RagdollManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
@@ -34,6 +36,11 @@ public class MinecraftClientMixin {
 		}
 		HitResult.Type type = this.hitResult.getType();
 		if (type == HitResult.Type.ENTITY) {
+			if (this.hitResult instanceof EntityHitResult ehr
+				&& ehr.getEntity() instanceof LivingEntity target
+				&& target.isAlive()) {
+				RagdollManager.getInstance().recordLocalPlayerAttack(this.player, target, ehr.getLocation());
+			}
 			return;
 		}
 		double reach = 3.5;

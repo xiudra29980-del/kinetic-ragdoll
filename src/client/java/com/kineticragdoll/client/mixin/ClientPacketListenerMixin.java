@@ -5,9 +5,12 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -26,8 +29,21 @@ public class ClientPacketListenerMixin {
 		}
 		Entity entity = this.level.getEntity(packet.entityId());
 		if (entity instanceof LivingEntity living) {
-			RagdollManager.getInstance().recordDamage(living, packet.getSource(this.level));
+			RagdollManager.getInstance().recordDamage(living, packet.getSource(this.level), packet.sourceDirectId());
 		}
+	}
+
+	@Inject(method = "handleRemoveEntities", at = @At("HEAD"))
+	private void kineticRagdoll$cacheRemovedArrows(ClientboundRemoveEntitiesPacket packet, CallbackInfo ci) {
+		if (this.level == null) {
+			return;
+		}
+		packet.getEntityIds().forEach(id -> {
+			Entity entity = this.level.getEntity(id);
+			if (entity instanceof AbstractArrow arrow && !(entity instanceof ThrownTrident)) {
+				RagdollManager.getInstance().recordRemovedArrow(arrow);
+			}
+		});
 	}
 
 	@Inject(method = "handleSetEntityMotion", at = @At("RETURN"))

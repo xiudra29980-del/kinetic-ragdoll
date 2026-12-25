@@ -690,6 +690,73 @@ class RagdollPhysicsTest {
 			"Crossbow-aiming left_arm must not clip straight through torso center; armLocalInBody=" + armLocalInBody);
 	}
 
+	@Test
+	void jointSeamResolverSealsBentHipCrackWithoutMutatingPhysics() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+		Quaternionf mcRot = new Quaternionf().rotationZ((float) Math.PI); // MC scale(-1,-1,1): local +Y is world -Y
+
+		RigidBodyPart body = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 1.125f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.25f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 32.0f
+		);
+		RigidBodyPart rightLeg = new RigidBodyPart(
+			1, "right_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(0.119f, 0.375f, 0.0f), new Quaternionf(mcRot),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 10.5f
+		);
+		sim.addPart(body, true);
+		sim.addPart(rightLeg, false);
+		sim.addJoint(new RagdollJoint(
+			body, rightLeg, new Vector3f(0.119f, 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.50f, 0.44f, -0.10f, 0.32f, -0.24f, 0.24f, 0.75f, 0.96f
+		));
+
+		// Test forward hip bends (0, 30, 60, 85 deg) + simulated XPBD socket pull gap of 0.03m
+		// Under right-hand rule around +X: rotationX(+rad) swings world -Y (down) toward world -Z (forward),
+		// which opens the rear (+Z) hip crack unless sealed by JointSeamResolver.
+		float[] forwardDegs = {0.0f, 30.0f, 60.0f, 85.0f};
+		Vector3f torsoRearBottom = new Vector3f(0.119f, 0.75f, 0.125f);
+		for (float deg : forwardDegs) {
+			float rad = (float) Math.toRadians(deg);
+			Quaternionf bendWorld = new Quaternionf().rotationX(rad);
+			rightLeg.rot.set(bendWorld).mul(mcRot).normalize();
+			// Intentionally pull physical leg 0.03m away from hip socket to verify XPBD snap
+			Vector3f pulledHip = new Vector3f(0.119f, 0.72f, 0.01f);
+			Vector3f comOffset = rightLeg.rot.transform(new Vector3f(0.0f, 0.375f, 0.0f));
+			rightLeg.pos.set(pulledHip).add(comOffset);
+
+			Vector3f savedBodyPos = new Vector3f(body.pos);
+			Vector3f savedLegPos = new Vector3f(rightLeg.pos);
+			Vector3f[] visualPivots = JointSeamResolver.computeVisualPivots(sim);
+
+			// Must NEVER mutate physical bodies
+			assertEquals(savedBodyPos, body.pos);
+			assertEquals(savedLegPos, rightLeg.pos);
+
+			// Leg rear-top corner in leg local coords (MC scale(-1,-1,1): local +Z is world +Z, local Y=0 is top)
+			Vector3f rearTopWorld = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, 0.125f)).add(visualPivots[1]);
+			Vector3f frontTopWorld = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, -0.125f)).add(visualPivots[1]);
+
+			float rearCrackDist = rearTopWorld.distance(torsoRearBottom);
+			assertTrue(rearCrackDist < 0.020f,
+				"Bent leg rear-top corner at +" + deg + " deg forward must seal tightly against torso rear-bottom; gap=" + rearCrackDist);
+			assertTrue(frontTopWorld.z < 0.124f,
+				"Front-top corner at +" + deg + " deg forward must stay strictly inside torso back face (no Z-fighting); z=" + frontTopWorld.z);
+		}
+
+		// Also verify backward bend (-25 deg: rotationX(-rad) swings -Y toward +Z, opening front -Z seam)
+		Vector3f torsoFrontBottom = new Vector3f(0.119f, 0.75f, -0.125f);
+		rightLeg.rot.set(new Quaternionf().rotationX((float) Math.toRadians(-25.0f))).mul(mcRot).normalize();
+		rightLeg.pos.set(0.119f, 0.75f, 0.0f).add(rightLeg.rot.transform(new Vector3f(0.0f, 0.375f, 0.0f)));
+		Vector3f[] backPivots = JointSeamResolver.computeVisualPivots(sim);
+		Vector3f frontTopBack = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, -0.125f)).add(backPivots[1]);
+		float frontCrackDist = frontTopBack.distance(torsoFrontBottom);
+		assertTrue(frontCrackDist < 0.015f,
+			"Backward-bent leg front-top corner must seal tightly against torso front-bottom; gap=" + frontCrackDist);
+	}
+
 	private static String describeSleepState(String label, RagdollSimulation sim) {
 		StringBuilder sb = new StringBuilder(label).append("(sleep=").append(sim.isSleeping());
 		for (RigidBodyPart p : sim.getParts()) {
