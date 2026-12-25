@@ -24,7 +24,7 @@ public final class ModelPoseApplier {
 		}
 		RagdollRenderContext.ActiveRender active = RagdollRenderContext.current();
 		if (active != null) {
-			active.snapshotModelIfAbsent(model);
+			active.trackSecondaryModelForReset(model);
 		}
 		boolean young = model instanceof EntityModel<?> em && em.young;
 		List<ModelRigHelper.TopLevelPart> sections = ModelRigHelper.getTopLevelParts(model, young);

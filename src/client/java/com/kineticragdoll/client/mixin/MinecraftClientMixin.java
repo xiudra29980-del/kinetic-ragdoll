@@ -36,8 +36,10 @@ public class MinecraftClientMixin {
 		}
 		HitResult.Type type = this.hitResult.getType();
 		if (type == HitResult.Type.ENTITY) {
-			if (this.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof LivingEntity target) {
-				RagdollManager.getInstance().recordLocalPlayerAttack(target, this.player, ehr.getLocation());
+			if (this.hitResult instanceof EntityHitResult ehr
+				&& ehr.getEntity() instanceof LivingEntity target
+				&& target.isAlive()) {
+				RagdollManager.getInstance().recordLocalPlayerAttack(this.player, target, ehr.getLocation());
 			}
 			return;
 		}

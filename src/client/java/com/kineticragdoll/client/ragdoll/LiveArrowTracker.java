@@ -100,15 +100,26 @@ public final class LiveArrowTracker {
 	}
 
 	public void recordHit(LivingEntity victim, AbstractArrow arrow, Vec3 hitPtWorld, Vec3 impactDirWorld, long now) {
-		StuckArrowAttachment.ArrowKind kind;
-		if (arrow instanceof SpectralArrow) {
-			kind = StuckArrowAttachment.ArrowKind.SPECTRAL;
-		} else if (arrow instanceof Arrow tipped && tipped.getColor() > 0) {
-			kind = StuckArrowAttachment.ArrowKind.TIPPED;
-		} else {
-			kind = StuckArrowAttachment.ArrowKind.NORMAL;
-		}
+		recordHit(victim, classifyArrowKind(arrow), hitPtWorld, impactDirWorld, now);
+	}
 
+	public static StuckArrowAttachment.ArrowKind classifyArrowKind(AbstractArrow arrow) {
+		if (arrow instanceof SpectralArrow) {
+			return StuckArrowAttachment.ArrowKind.SPECTRAL;
+		}
+		if (arrow instanceof Arrow tipped && tipped.getColor() > 0) {
+			return StuckArrowAttachment.ArrowKind.TIPPED;
+		}
+		return StuckArrowAttachment.ArrowKind.NORMAL;
+	}
+
+	public void recordHit(
+		LivingEntity victim,
+		StuckArrowAttachment.ArrowKind kind,
+		Vec3 hitPtWorld,
+		Vec3 impactDirWorld,
+		long now
+	) {
 		Vector3f relWorld = new Vector3f(
 			(float) (hitPtWorld.x - victim.getX()),
 			(float) (hitPtWorld.y - victim.getY()),

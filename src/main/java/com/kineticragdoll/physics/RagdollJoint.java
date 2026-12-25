@@ -55,10 +55,6 @@ public final class RagdollJoint {
 	private final Quaternionf qTargetWorld = new Quaternionf();
 	private final Quaternionf qCorr = new Quaternionf();
 
-	/**
-	 * Optional neutral-frame constructor separating animated death orientation (for continuity)
-	 * from anatomical neutral rest stance (for swing-twist cone limits & ligament springs).
-	 */
 	public RagdollJoint(
 		RigidBodyPart parent,
 		RigidBodyPart child,
@@ -92,6 +88,11 @@ public final class RagdollJoint {
 		);
 	}
 
+	/**
+	 * Specialized constructor allowing a specific joint (e.g. Pillager crossbow-aiming arm)
+	 * to evaluate swing-twist limits against an anatomical neutral reference pose without
+	 * changing live-pose joint behavior for any other mob or limb.
+	 */
 	public RagdollJoint(
 		RigidBodyPart parent,
 		RigidBodyPart child,
@@ -120,7 +121,7 @@ public final class RagdollJoint {
 		this.stiffness = stiffness;
 		this.damping = damping;
 
-		// Anchor local offsets captured at live spawn frame so joints stay seamless on death
+		// Anchor local offsets
 		Vector3f relP = new Vector3f(anchorWorld).sub(parent.pos);
 		parent.rot.transformInverse(relP, this.anchorLocalParent);
 		Vector3f relC = new Vector3f(anchorWorld).sub(child.pos);
@@ -130,10 +131,10 @@ public final class RagdollJoint {
 		Quaternionf refChildRot = neutralChildRot != null ? neutralChildRot : child.rot;
 		Vector3f refTwistWorld = neutralTwistAxisWorld != null ? neutralTwistAxisWorld : twistAxisWorld;
 
-		// Rest relative orientation in anatomical neutral stance: qParent_neutral^-1 * qChild_neutral
+		// Rest relative orientation: refParentRot^-1 * refChildRot
 		refParentRot.conjugate(this.restRelRot).mul(refChildRot).normalize();
 
-		// Convert neutral bone twist axis into child's local frame and build orthonormal swing axes
+		// Convert world bone twist axis into child's local frame and build orthonormal swing axes
 		Vector3f tLocal = new Vector3f(refTwistWorld);
 		if (tLocal.lengthSquared() < 1e-6f) {
 			tLocal.set(0.0f, 1.0f, 0.0f);
@@ -179,8 +180,8 @@ public final class RagdollJoint {
 
 		float wA = this.parent.invMass + this.cA.dot(this.tmpA);
 		float wB = this.child.invMass + this.cB.dot(this.tmpB);
-		// Hard socket pin stays stiffer than floor contact so heavy limbs never pull out of shoulders/hips
-		float alpha = 4.0e-7f / (dt * dt);
+		// Near-zero compliance keeps joints tightly locked with zero rubbery stretching
+		float alpha = 1.5e-6f / (dt * dt);
 		float denom = wA + wB + alpha;
 		if (denom < 1e-9f) {
 			return;
@@ -196,11 +197,18 @@ public final class RagdollJoint {
 	}
 
 	private void solveAngularLimitsAndTone(float dt, float muscleTone, float residualStiffness) {
-		// Hard anatomical limits always measure deviation against neutral restRelRot (never shifted by reflexBias)
+		// Goal relative rotation blends Euphoria reflex bias in early collapse, then settles to restRelRot
+		float reflexWeight = Math.min(1.0f, muscleTone * 1.4f);
+		this.qGoal.set(this.restRelRot);
+		if (reflexWeight > 0.01f) {
+			Quaternionf target = new Quaternionf(this.restRelRot).mul(this.reflexBias);
+			this.qGoal.slerp(target, reflexWeight).normalize();
+		}
+
 		// qRel = qParent^-1 * qChild
 		this.parent.rot.conjugate(this.qRel).mul(this.child.rot);
-		// qErr = restRelRot^-1 * qRel (rotation deviation in child's anatomical neutral frame)
-		this.restRelRot.conjugate(this.qErr).mul(this.qRel);
+		// qErr = qGoal^-1 * qRel (rotation deviation in child's goal frame)
+		this.qGoal.conjugate(this.qErr).mul(this.qRel);
 		if (this.qErr.w < 0.0f) {
 			this.qErr.set(-this.qErr.x, -this.qErr.y, -this.qErr.z, -this.qErr.w);
 		}
@@ -270,34 +278,28 @@ public final class RagdollJoint {
 				float rz = sx * this.swingAxisXLocal.z + sz * this.swingAxisZLocal.z;
 				float ang = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
 				if (ang > 1e-5f) {
-					clampedSwingQ.fromAxisAngleRad(rx / ang, ry / ang, rz / ang, ang);
+					RotationUtils.fromAxisAngleRad(clampedSwingQ, rx / ang, ry / ang, rz / ang, ang);
 				}
 			} else {
 				clampedSwingQ.set(this.qSwing);
 			}
 
-			Quaternionf clampedTwistQ = new Quaternionf().fromAxisAngleRad(
+			Quaternionf clampedTwistQ = RotationUtils.fromAxisAngleRad(
+				new Quaternionf(),
 				this.twistAxisLocal.x,
 				this.twistAxisLocal.y,
 				this.twistAxisLocal.z,
 				clampedTwist
 			);
 
-			// Target world orientation of child: qParent * restRelRot * clampedSwing * clampedTwist
-			this.qTargetWorld.set(this.parent.rot).mul(this.restRelRot).mul(clampedSwingQ).mul(clampedTwistQ).normalize();
-			// Soft enough relative to floor contact (~1.0e-6) to avoid ground twitching while holding limits over substeps
-			applyAngularAlignment(this.qTargetWorld, 2.4e-6f / (dt * dt), 0.65f);
+			// Target world orientation of child: qParent * qGoal * clampedSwing * clampedTwist
+			this.qTargetWorld.set(this.parent.rot).mul(this.qGoal).mul(clampedSwingQ).mul(clampedTwistQ).normalize();
+			applyAngularAlignment(this.qTargetWorld, 1.2e-5f / (dt * dt), 1.0f);
 		}
 
-		// Apply soft Euphoria muscle tone + residual ligament stiffness toward reflex-biased qGoal
+		// Apply soft Euphoria muscle tone + residual ligament stiffness toward qGoal
 		float toneStrength = (residualStiffness + muscleTone) * this.stiffness;
 		if (toneStrength > 0.01f) {
-			float reflexWeight = Math.min(1.0f, muscleTone * 1.4f);
-			this.qGoal.set(this.restRelRot);
-			if (reflexWeight > 0.01f) {
-				Quaternionf target = new Quaternionf(this.restRelRot).mul(this.reflexBias);
-				this.qGoal.slerp(target, reflexWeight).normalize();
-			}
 			this.qTargetWorld.set(this.parent.rot).mul(this.qGoal).normalize();
 			// Higher compliance = softer muscle spring that yields heavily under gravity & impacts
 			float compliance = 0.0085f / (Math.max(toneStrength, 0.02f) * dt * dt);
