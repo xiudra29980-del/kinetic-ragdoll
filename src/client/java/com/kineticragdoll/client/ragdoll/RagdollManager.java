@@ -87,6 +87,7 @@ public final class RagdollManager {
 		Vec3 lastMotionPerTick;
 		float hitHeightRatio = 0.55f;
 		boolean isExplosion;
+		boolean isProjectile;
 		long damageTimestampMs;
 		long motionTimestampMs;
 		long localAttackTimestampMs;
@@ -316,6 +317,7 @@ public final class RagdollManager {
 		Entity attacker = source.getEntity();
 		boolean isArrowHit = (direct instanceof AbstractArrow && !(direct instanceof ThrownTrident))
 			|| source.is(DamageTypeTags.IS_PROJECTILE);
+		rec.isProjectile = isArrowHit || (direct != null && !(direct instanceof LivingEntity));
 
 		if (rec.isExplosion && sourcePos != null) {
 			rec.impactDir = victimCenter.subtract(sourcePos).normalize();
@@ -447,23 +449,24 @@ public final class RagdollManager {
 			float rawVy = (float) motionPerTick.y * 20.0f;
 			float rawVz = (float) motionPerTick.z * 20.0f;
 			float packetHoriz = (float) Math.sqrt(rawVx * rawVx + rawVz * rawVz);
-			float maxPacketHoriz = 3.8f * Math.max(0.5f, Math.min(1.5f, cfg.deathImpulseMultiplier));
+			float maxPacketHoriz = (rec.isProjectile ? 6.2f : 3.8f) * Math.max(0.5f, Math.min(1.5f, cfg.deathImpulseMultiplier));
 			if (packetHoriz > maxPacketHoriz) {
 				float s = maxPacketHoriz / packetHoriz;
 				rawVx *= s;
 				rawVz *= s;
 			}
-			rawVy = Mth.clamp(rawVy * 0.25f, -3.5f, 0.8f);
+			rawVy = Mth.clamp(rawVy * (rec.isProjectile ? 0.35f : 0.25f), -3.5f, rec.isProjectile ? 1.4f : 0.8f);
 			RigidBodyPart root = corpse.simulation.getRootPart();
 			Vector3f currentVel = root != null ? new Vector3f(root.vel) : new Vector3f();
 			Vector3f deltaVel = new Vector3f(rawVx - currentVel.x, rawVy - currentVel.y, rawVz - currentVel.z);
+			float maxDeltaH = rec.isProjectile ? 3.8f : 2.2f;
 			float dHorizSq = deltaVel.x * deltaVel.x + deltaVel.z * deltaVel.z;
-			if (dHorizSq > 2.2f * 2.2f) {
-				float s = 2.2f / (float) Math.sqrt(dHorizSq);
+			if (dHorizSq > maxDeltaH * maxDeltaH) {
+				float s = maxDeltaH / (float) Math.sqrt(dHorizSq);
 				deltaVel.x *= s;
 				deltaVel.z *= s;
 			}
-			deltaVel.y = Mth.clamp(deltaVel.y, -1.5f, 0.4f);
+			deltaVel.y = Mth.clamp(deltaVel.y, -1.5f, rec.isProjectile ? 0.9f : 0.4f);
 			if (deltaVel.lengthSquared() > 0.25f) {
 				Vector3f imp = deltaVel.mul(corpse.simulation.getTotalMass() * 0.72f);
 				Vector3f hitPt = rec.hitPoint != null
@@ -591,6 +594,7 @@ public final class RagdollManager {
 			Vec3 chosenHitPoint = null;
 			float localPowerScale = 1.0f;
 			boolean isExplosion = recentDamage && rec.isExplosion;
+			boolean isProjectile = recentDamage && rec.isProjectile && !isExplosion;
 
 			if (recentDamage && rec.impactDir != null && rec.impactDir.lengthSqr() > 1e-4) {
 				impactDir = new Vector3f((float) rec.impactDir.x, (float) rec.impactDir.y, (float) rec.impactDir.z);
@@ -623,19 +627,21 @@ public final class RagdollManager {
 				}
 			}
 
-			// Scale down arcade MC knockback velocity for non-explosion deaths so corpses feel heavy and grounded
+			// Scale down arcade MC knockback velocity for melee deaths so corpses feel heavy and grounded,
+			// while preserving stronger ballistic knockback for arrows/projectiles (e.g. Punch bows & stair launches).
 			Vector3f initialVel = new Vector3f(rawVel);
 			if (!isExplosion) {
-				initialVel.x *= 0.36f;
-				initialVel.z *= 0.36f;
+				float velScale = isProjectile ? 0.62f : 0.36f;
+				initialVel.x *= velScale;
+				initialVel.z *= velScale;
 				float horizSpeed = (float) Math.sqrt(initialVel.x * initialVel.x + initialVel.z * initialVel.z);
-				float maxInitHoriz = 3.2f * Math.max(0.6f, Math.min(1.6f, cfg.deathImpulseMultiplier));
+				float maxInitHoriz = (isProjectile ? 6.2f : 3.2f) * Math.max(0.6f, Math.min(1.6f, cfg.deathImpulseMultiplier));
 				if (horizSpeed > maxInitHoriz) {
 					float s = maxInitHoriz / horizSpeed;
 					initialVel.x *= s;
 					initialVel.z *= s;
 				}
-				initialVel.y = Mth.clamp(initialVel.y * 0.25f, -3.5f, 0.9f);
+				initialVel.y = Mth.clamp(initialVel.y * (isProjectile ? 0.38f : 0.25f), -3.5f, isProjectile ? 1.8f : 0.9f);
 			}
 			sim.setInitialVelocity(initialVel);
 
@@ -654,6 +660,27 @@ public final class RagdollManager {
 					Vector3f punchImpulse = dirNorm.mul(punchSpeed * cfg.deathImpulseMultiplier * sim.getTotalMass());
 					punchImpulse.y += 2.5f * sim.getTotalMass();
 					sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.55f);
+				} else if (isProjectile) {
+					// Crisp ballistic arrow knockback: strong enough to blast mobs down stairs & honor Punch enchants without orbiting
+					Vector3f projDir = new Vector3f(dirNorm.x, Mth.clamp(dirNorm.y * 0.40f, -0.18f, 0.22f), dirNorm.z);
+					if (projDir.lengthSquared() > 1e-4f) {
+						projDir.normalize();
+					} else {
+						projDir.set(dirNorm);
+					}
+					float maxHitY = (float) (entity.getY() + entity.getBbHeight() * 0.84);
+					float minHitY = (float) (entity.getY() + entity.getBbHeight() * 0.22);
+					hitPoint.y = Mth.clamp(hitPoint.y, minHitY, maxHitY);
+
+					float rawHoriz = (float) Math.sqrt(rawVel.x * rawVel.x + rawVel.z * rawVel.z);
+					float desiredSpeed = Mth.clamp(3.9f + Math.min(3.5f, rawHoriz * 0.36f), 3.9f, 7.4f) * cfg.deathImpulseMultiplier;
+					float alreadyAlong = Math.max(0.0f, initialVel.x * projDir.x + initialVel.z * projDir.z);
+					float extraSpeed = Math.max(1.85f, desiredSpeed - alreadyAlong);
+					extraSpeed = Math.min(extraSpeed, 4.8f * Math.max(0.6f, Math.min(1.6f, cfg.deathImpulseMultiplier)));
+
+					Vector3f punchImpulse = new Vector3f(projDir).mul(extraSpeed * sim.getTotalMass());
+					punchImpulse.y += 0.36f * sim.getTotalMass();
+					sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.52f, 4.8f);
 				} else {
 					// Flatten excessive upward angle & clamp hit height so tall mobs (e.g. Pillagers) tilt instead of backflipping
 					Vector3f horizDir = new Vector3f(dirNorm.x, Mth.clamp(dirNorm.y * 0.30f, -0.15f, 0.14f), dirNorm.z);
