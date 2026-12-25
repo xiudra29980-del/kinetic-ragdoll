@@ -2,6 +2,20 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.5.0+1.21.1] - 2026-12-25
+### Added
+- **Vanilla-Style Combat Fluid Blood & Ground Spatters**: Upgraded kinetic combat hits to spray restrained, vanilla-styled ballistic fluid droplets (`FALLING_WATER` grayscale sprite tinted per species) that leave small surface-clipped pixel blood spatters on landing blocks (`BloodSpatter`, fading after ~22–28s, capped at 96, controlled via the existing `K` blood settings).
+- **Exact Arrow-Hit Blood Mist**: Raycasts projectile hits against the target's bounding box to emit crisp, localized blood mist and droplets right at the entry/exit point—even on lethal one-shot arrows and rapid fire.
+- **Airborne Gib Blood Trails**: High-velocity severed limbs and organic/slime gib chunks now shed restrained fluid blood droplet trails along their flight trajectory.
+- **Block-Edge Vertical Wall-Drip Blood Trickles (`BloodWallDripClipper`)**: Ground blood pools overflowing exposed ledges or stair rims now slowly creep down vertical block faces with pixel-art rivulet textures, stopping cleanly at lower steps and occasionally dripping from overhanging bottoms.
+- **Local Player Melee Attack Fallback**: Records local swing intent in `MinecraftClientMixin` so rapid follow-up kills during Minecraft's `invulnerableTime` window (when the server skips damage/knockback packets) still carry accurate knockback direction and impulse.
+
+### Fixed
+- **Instant Partial-Floor Wakeup**: Sleeping corpses now snapshot every supporting floor collider box per limb and wake on the very next frame if *any* supporting block is removed (propagating strictly upward through resting stacks).
+- **Eliminated Post-Death Zombie Twitching & Split Conflicts**: Automatically ignores self-collision between coupled biped legs using `LimbSpreadConstraint`, re-balances joint limit and spread compliance against floor contacts, and flips single-corpse solver order so resting corpses stay calm without losing anti-split protection.
+- **Grounded Melee Weight & Ballistic Arrow Split**: Eliminated double-stacked melee launch impulses and airborne backflips (especially on tall Pillagers) with per-impulse angular velocity caps and residual momentum math, while giving arrows/projectiles a crisp separate knockback curve strong enough to blast targets down stairs.
+- **Biped Rear Hip Hyperextension**: Tightened backward hip extension (`maxSwingX = +0.16 rad`) while preserving natural forward flexion (`-1.42 rad`) so prone zombies never poke their upper leg edges through the torso back.
+
 ## [1.4.0] - 2026-12-23
 ### Added
 - **In-Game Settings Screen (`RagdollConfigScreen`)**: Added a full vanilla-styled scrollable configuration screen with section headers, presets, live sliders, toggles, Reset Defaults, and Clear All Corpses—accessible anytime via **`K`** hotkey (configurable in Controls), **`/ragdoll`** / **`/ragdoll menu`**, or **Mod Menu**'s Config button (Mod Menu remains optional).
