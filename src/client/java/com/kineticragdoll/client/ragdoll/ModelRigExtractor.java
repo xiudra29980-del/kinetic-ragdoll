@@ -413,6 +413,7 @@ public final class ModelRigExtractor {
 					neutralLegAxisWorld,
 					maxSpread
 				));
+				sim.ignoreSelfCollision(leftLeg.rigidBody.index, rightLeg.rigidBody.index);
 			}
 		}
 
@@ -855,10 +856,10 @@ public final class ModelRigExtractor {
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
 					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
-					-1.12f, 0.22f,
-					isLeft ? -0.17f : -0.04f, isLeft ? 0.04f : 0.17f,
-					-0.14f, 0.14f,
-					0.86f, 1.06f
+					-1.42f, 0.44f,
+					isLeft ? -0.22f : -0.06f, isLeft ? 0.06f : 0.22f,
+					-0.18f, 0.18f,
+					0.64f, 0.88f
 				);
 			}
 			case WING -> {

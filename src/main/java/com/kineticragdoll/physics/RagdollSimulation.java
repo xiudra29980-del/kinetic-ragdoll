@@ -89,13 +89,14 @@ public final class RagdollSimulation {
 
 			float wA = this.n.dot(this.tmpA);
 			float wB = this.n.dot(this.tmpB);
-			float alpha = 1.6e-7f / (dt * dt);
+			// Gentler than floor contact compliance (~1.0e-6) so spread limiting never rams legs through blocks
+			float alpha = 2.2e-6f / (dt * dt);
 			float denom = wA + wB + alpha;
 			if (denom < 1e-9f) {
 				return;
 			}
 
-			float lambda = excess / denom;
+			float lambda = Math.min(excess / denom, (excess * 0.60f) / Math.max(wA + wB, 1e-6f));
 			this.partA.applyWorldRotationDelta(lambda * this.tmpA.x, lambda * this.tmpA.y, lambda * this.tmpA.z);
 			this.partB.applyWorldRotationDelta(-lambda * this.tmpB.x, -lambda * this.tmpB.y, -lambda * this.tmpB.z);
 		}
@@ -106,6 +107,7 @@ public final class RagdollSimulation {
 	private final List<LimbSpreadConstraint> spreadConstraints = new ArrayList<>();
 	private final Set<Long> connectedPairs = new HashSet<>();
 	private final List<WorldCollider.ColliderBox> cachedColliders = new ArrayList<>(64);
+	private final List<WorldCollider.ColliderBox> sleepSupportBoxes = new ArrayList<>(16);
 	private final List<ObbAabbContactSolver.ContactPoint> stepContacts = new ArrayList<>(32);
 	private final ObbAabbContactSolver contactSolver = new ObbAabbContactSolver();
 	private final Matrix3f tmpInvI = new Matrix3f();
@@ -116,6 +118,7 @@ public final class RagdollSimulation {
 	private float ageSeconds;
 	private float sleepTimerSeconds;
 	private boolean sleeping;
+	private boolean hadWorldSupportAtSleep;
 	private float maxRecentImpactSpeed;
 	private float maxCoreImpactSpeed;
 	private float maxLimbImpactSpeed;
@@ -169,6 +172,8 @@ public final class RagdollSimulation {
 
 	public void addLimbSpreadConstraint(LimbSpreadConstraint constraint) {
 		this.spreadConstraints.add(constraint);
+		// Coupled limbs (e.g. left_leg & right_leg) must not fight self-collision when dying mid-stride
+		this.connectedPairs.add(pairKey(constraint.partA.index, constraint.partB.index));
 	}
 
 	public void ignoreSelfCollision(int indexA, int indexB) {
@@ -251,6 +256,8 @@ public final class RagdollSimulation {
 	public void wakeUp() {
 		this.sleeping = false;
 		this.sleepTimerSeconds = 0.0f;
+		this.sleepSupportBoxes.clear();
+		this.hadWorldSupportAtSleep = false;
 		for (int i = 0; i < this.parts.size(); i++) {
 			this.parts.get(i).sleeping = false;
 		}
@@ -279,6 +286,16 @@ public final class RagdollSimulation {
 	 * Hitting the head snaps the head & upper torso back; hitting legs sweeps legs out.
 	 */
 	public void applyImpulseAtPoint(Vector3f worldPoint, Vector3f impulse, float spreadRadius) {
+		applyImpulseAtPoint(worldPoint, impulse, spreadRadius, Float.POSITIVE_INFINITY);
+	}
+
+	/**
+	 * Applies a Source-style localized impact impulse with real lever-arm torque (r x J).
+	 * Hitting the head snaps the head & upper torso back; hitting legs sweeps legs out.
+	 * {@code maxAngSpeedDelta} caps per-part angular velocity jump to prevent cartoon backflips
+	 * on heavy melee/arrow kills while keeping explosions unrestricted.
+	 */
+	public void applyImpulseAtPoint(Vector3f worldPoint, Vector3f impulse, float spreadRadius, float maxAngSpeedDelta) {
 		if (this.parts.isEmpty() || impulse.lengthSquared() < 1e-8f) {
 			return;
 		}
@@ -293,7 +310,7 @@ public final class RagdollSimulation {
 			float distSq = part.pos.distanceSquared(worldPoint);
 			float w = (float) Math.exp(-distSq / sigmaSq);
 			if (part.role == RigidBodyPart.PartRole.CORE) {
-				w += 0.28f; // Torso always carries baseline linear transfer
+				w += 0.16f; // Torso baseline transfer; backflips prevented by maxAngSpeedDelta & grounded velocity caps
 			}
 			weights[i] = w;
 			weightSum += w;
@@ -301,6 +318,10 @@ public final class RagdollSimulation {
 		if (weightSum < 1e-5f) {
 			weightSum = 1.0f;
 		}
+
+		float maxLever = Float.isFinite(maxAngSpeedDelta) ? 0.48f : 0.65f;
+		Vector3f prevAng = new Vector3f();
+		Vector3f deltaAng = new Vector3f();
 
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart part = this.parts.get(i);
@@ -310,13 +331,21 @@ public final class RagdollSimulation {
 			}
 			Vector3f localImp = new Vector3f(impulse).mul(share);
 			Vector3f r = new Vector3f(worldPoint).sub(part.pos);
-			// Clamp lever arm slightly so tiny extremity hits don't cause excessive spin
 			float rLen = r.length();
-			if (rLen > 0.65f) {
-				r.mul(0.65f / rLen);
+			if (rLen > maxLever) {
+				r.mul(maxLever / rLen);
 			}
 			part.computeWorldInvInertia(this.tmpInvI);
+			prevAng.set(part.angVel);
 			part.applyImpulseAtOffset(localImp, r, this.tmpInvI);
+			if (Float.isFinite(maxAngSpeedDelta)) {
+				deltaAng.set(part.angVel).sub(prevAng);
+				float dLenSq = deltaAng.lengthSquared();
+				if (dLenSq > maxAngSpeedDelta * maxAngSpeedDelta) {
+					deltaAng.mul(maxAngSpeedDelta / (float) Math.sqrt(dLenSq));
+					part.angVel.set(prevAng).add(deltaAng);
+				}
+			}
 		}
 	}
 
@@ -389,7 +418,7 @@ public final class RagdollSimulation {
 			}
 
 			if (hitHeightRatio > 0.72f) {
-				// Headshot: head snaps away from blow, arms flare defensively, knees/hips buckle forward
+				// Headshot: head snaps away from blow, arms flare defensively, knees/hips buckle asymmetrically
 				if (role == RigidBodyPart.PartRole.HEAD) {
 					float pitch = forwardDot >= 0.0f ? -0.42f : 0.42f;
 					joint.reflexBias.rotateXYZ(pitch, sideSign * 0.18f, sideSign * 0.14f);
@@ -397,24 +426,33 @@ public final class RagdollSimulation {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
 					joint.reflexBias.rotateXYZ(-0.45f, 0.0f, sign * 0.34f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(-0.26f - 0.10f * rng.nextFloat(), 0.0f, sideSign * 0.03f);
+					boolean isLeft = joint.child.name.contains("left");
+					boolean leadLeg = (sideSign > 0.0f) == isLeft;
+					float legPitch = leadLeg ? (-0.32f - 0.10f * rng.nextFloat()) : (-0.16f - 0.08f * rng.nextFloat());
+					joint.reflexBias.rotateXYZ(legPitch, 0.0f, sideSign * 0.03f);
 				}
 			} else if (hitHeightRatio >= 0.38f) {
-				// Body / chest shot: hunch forward toward impact, arms curl inward slightly, legs flex slightly forward
+				// Body / chest shot: hunch forward toward impact, arms curl inward slightly, asymmetric leg give
 				if (role == RigidBodyPart.PartRole.HEAD) {
 					joint.reflexBias.rotateXYZ(0.35f, sideSign * 0.15f, 0.0f);
 				} else if (role == RigidBodyPart.PartRole.ARM) {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
 					joint.reflexBias.rotateXYZ(-0.55f, sign * 0.28f, -sign * 0.15f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(-0.30f, 0.0f, 0.03f * (rng.nextFloat() - 0.5f));
+					boolean isLeft = joint.child.name.contains("left");
+					boolean leadLeg = (sideSign > 0.0f) == isLeft;
+					float legPitch = leadLeg ? (-0.34f - 0.10f * rng.nextFloat()) : (-0.14f - 0.08f * rng.nextFloat());
+					joint.reflexBias.rotateXYZ(legPitch, 0.0f, 0.03f * (rng.nextFloat() - 0.5f));
 				}
 			} else {
-				// Low hit / slump: head droops, legs buckle naturally
+				// Low hit / slump: head droops, legs buckle asymmetrically
 				if (role == RigidBodyPart.PartRole.HEAD) {
 					joint.reflexBias.rotateXYZ(0.42f, 0.0f, sideSign * 0.20f);
 				} else if (role == RigidBodyPart.PartRole.LEG) {
-					joint.reflexBias.rotateXYZ(-0.36f, 0.0f, sideSign * 0.03f);
+					boolean isLeft = joint.child.name.contains("left");
+					boolean leadLeg = (sideSign > 0.0f) == isLeft;
+					float legPitch = leadLeg ? (-0.42f - 0.10f * rng.nextFloat()) : (-0.22f - 0.08f * rng.nextFloat());
+					joint.reflexBias.rotateXYZ(legPitch, 0.0f, sideSign * 0.03f);
 				} else if (role == RigidBodyPart.PartRole.ARM) {
 					float sign = joint.child.name.contains("left") ? -1.0f : 1.0f;
 					joint.reflexBias.rotateXYZ(-0.20f, 0.0f, sign * 0.18f);
@@ -466,6 +504,71 @@ public final class RagdollSimulation {
 		return isStillSupported(collider);
 	}
 
+	boolean hadWorldSupportAtSleep() {
+		return this.hadWorldSupportAtSleep;
+	}
+
+	boolean hasWorldSupportVanished(WorldCollider collider) {
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z);
+			if (fluid.submergedFactor() > 0.15f) {
+				return true;
+			}
+		}
+		if (this.hadWorldSupportAtSleep) {
+			for (int i = 0; i < this.sleepSupportBoxes.size(); i++) {
+				WorldCollider.ColliderBox prev = this.sleepSupportBoxes.get(i);
+				if (!containsMatchingBox(this.cachedColliders, prev)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private void collectSupportingFloorBoxes(List<WorldCollider.ColliderBox> out) {
+		out.clear();
+		Matrix3f mat = new Matrix3f();
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			mat.set(p.rot);
+			float whx = Math.abs(mat.m00) * p.halfExtents.x + Math.abs(mat.m10) * p.halfExtents.y + Math.abs(mat.m20) * p.halfExtents.z;
+			float why = Math.abs(mat.m01) * p.halfExtents.x + Math.abs(mat.m11) * p.halfExtents.y + Math.abs(mat.m21) * p.halfExtents.z;
+			float whz = Math.abs(mat.m02) * p.halfExtents.x + Math.abs(mat.m12) * p.halfExtents.y + Math.abs(mat.m22) * p.halfExtents.z;
+			double probeMinY = p.pos.y - why - 0.08;
+			double probeMaxY = p.pos.y + why;
+			double minFloorY = p.pos.y - why - 0.10;
+			double maxFloorY = p.pos.y + 0.05;
+			for (int b = 0; b < this.cachedColliders.size(); b++) {
+				WorldCollider.ColliderBox box = this.cachedColliders.get(b);
+				if (box.maxY() <= maxFloorY && box.maxY() >= minFloorY
+					&& box.intersects(p.pos.x - whx, probeMinY, p.pos.z - whz,
+						p.pos.x + whx, probeMaxY, p.pos.z + whz)) {
+					if (!containsMatchingBox(out, box)) {
+						out.add(box);
+					}
+				}
+			}
+		}
+	}
+
+	private static boolean containsMatchingBox(List<WorldCollider.ColliderBox> list, WorldCollider.ColliderBox target) {
+		final double eps = 1e-4;
+		for (int i = 0; i < list.size(); i++) {
+			WorldCollider.ColliderBox b = list.get(i);
+			if (Math.abs(b.minX() - target.minX()) <= eps
+				&& Math.abs(b.minY() - target.minY()) <= eps
+				&& Math.abs(b.minZ() - target.minZ()) <= eps
+				&& Math.abs(b.maxX() - target.maxX()) <= eps
+				&& Math.abs(b.maxY() - target.maxY()) <= eps
+				&& Math.abs(b.maxZ() - target.maxZ()) <= eps) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public void step(float frameDtSeconds, WorldCollider collider) {
 		if (this.parts.isEmpty() || frameDtSeconds <= 0.0f) {
 			return;
@@ -475,7 +578,7 @@ public final class RagdollSimulation {
 		advanceAge(clampedDt);
 		collectNearbyBlockColliders(collider, clampedDt);
 
-		// Wake sleeping ragdoll if floor underneath was broken or fluid arrived
+		// Wake sleeping ragdoll if any supporting block vanished or fluid arrived
 		if (this.sleeping) {
 			if (isStillSupported(collider)) {
 				return;
@@ -499,27 +602,28 @@ public final class RagdollSimulation {
 	}
 
 	private boolean isStillSupported(WorldCollider collider) {
+		if (hasWorldSupportVanished(collider)) {
+			return false;
+		}
 		float totalMass = getTotalMass();
 		float supportedMass = 0.0f;
 		boolean rootSupported = false;
 		Matrix3f mat = new Matrix3f();
-
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart p = this.parts.get(i);
-			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z);
-			if (fluid.submergedFactor() > 0.15f) {
-				return false;
-			}
 			mat.set(p.rot);
 			float whx = Math.abs(mat.m00) * p.halfExtents.x + Math.abs(mat.m10) * p.halfExtents.y + Math.abs(mat.m20) * p.halfExtents.z;
 			float why = Math.abs(mat.m01) * p.halfExtents.x + Math.abs(mat.m11) * p.halfExtents.y + Math.abs(mat.m21) * p.halfExtents.z;
 			float whz = Math.abs(mat.m02) * p.halfExtents.x + Math.abs(mat.m12) * p.halfExtents.y + Math.abs(mat.m22) * p.halfExtents.z;
-			double probeMinY = p.pos.y - why - 0.07;
+			double probeMinY = p.pos.y - why - 0.08;
 			double probeMaxY = p.pos.y + why;
+			double minFloorY = p.pos.y - why - 0.10;
+			double maxFloorY = p.pos.y + 0.05;
 			for (int b = 0; b < this.cachedColliders.size(); b++) {
 				WorldCollider.ColliderBox box = this.cachedColliders.get(b);
-				if (box.intersects(p.pos.x - whx, probeMinY, p.pos.z - whz,
-					p.pos.x + whx, probeMaxY, p.pos.z + whz)) {
+				if (box.maxY() <= maxFloorY && box.maxY() >= minFloorY
+					&& box.intersects(p.pos.x - whx, probeMinY, p.pos.z - whz,
+						p.pos.x + whx, probeMaxY, p.pos.z + whz)) {
 					supportedMass += p.mass;
 					if (p == this.rootPart || p.role == RigidBodyPart.PartRole.CORE) {
 						rootSupported = true;
@@ -542,8 +646,8 @@ public final class RagdollSimulation {
 		prepareSubstepPredict(h, collider);
 		int iters = this.config.solverIterations();
 		for (int iter = 0; iter < iters; iter++) {
-			solveSubstepBlockContacts(h, iter == 0);
 			solveSubstepLocalConstraints(h);
+			solveSubstepBlockContacts(h, iter == 0);
 		}
 		deriveSubstepVelocitiesAndDamping(h);
 		solveSubstepBlockVelocitiesAndRecordImpacts(h);
@@ -768,6 +872,8 @@ public final class RagdollSimulation {
 			this.sleepTimerSeconds += dt;
 			if (this.sleepTimerSeconds >= this.config.sleepDelaySeconds()) {
 				this.sleeping = true;
+				collectSupportingFloorBoxes(this.sleepSupportBoxes);
+				this.hadWorldSupportAtSleep = !this.sleepSupportBoxes.isEmpty();
 				for (int i = 0; i < this.parts.size(); i++) {
 					RigidBodyPart p = this.parts.get(i);
 					p.vel.zero();

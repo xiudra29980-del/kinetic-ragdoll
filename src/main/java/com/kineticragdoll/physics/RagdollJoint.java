@@ -180,7 +180,7 @@ public final class RagdollJoint {
 		float wA = this.parent.invMass + this.cA.dot(this.tmpA);
 		float wB = this.child.invMass + this.cB.dot(this.tmpB);
 		// Hard socket pin stays stiffer than floor contact so heavy limbs never pull out of shoulders/hips
-		float alpha = 3.0e-7f / (dt * dt);
+		float alpha = 4.0e-7f / (dt * dt);
 		float denom = wA + wB + alpha;
 		if (denom < 1e-9f) {
 			return;
@@ -285,8 +285,8 @@ public final class RagdollJoint {
 
 			// Target world orientation of child: qParent * restRelRot * clampedSwing * clampedTwist
 			this.qTargetWorld.set(this.parent.rot).mul(this.restRelRot).mul(clampedSwingQ).mul(clampedTwistQ).normalize();
-			// Stiffer than world block contact compliance so impacts cannot force joints open past hard limits
-			applyAngularAlignment(this.qTargetWorld, 1.8e-7f / (dt * dt), 1.0f);
+			// Soft enough relative to floor contact (~1.0e-6) to avoid ground twitching while holding limits over substeps
+			applyAngularAlignment(this.qTargetWorld, 2.4e-6f / (dt * dt), 0.65f);
 		}
 
 		// Apply soft Euphoria muscle tone + residual ligament stiffness toward reflex-biased qGoal

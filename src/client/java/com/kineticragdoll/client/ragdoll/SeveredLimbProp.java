@@ -48,6 +48,7 @@ public final class SeveredLimbProp {
 	private final List<BloodPool> limbPools = new ArrayList<>(1);
 	private final List<WorldCollider.ColliderBox> probeBoxes = new ArrayList<>(8);
 	private float soundCooldown;
+	private float flightDripTimer = 0.03f;
 	private boolean spawnedLandingBlood;
 
 	public SeveredLimbProp(
@@ -103,6 +104,16 @@ public final class SeveredLimbProp {
 		}
 		this.simulation.setConfig(cfg.toPhysicsConfig());
 		this.simulation.step(dt, collider);
+
+		if (cfg.bloodEnabled && cfg.bloodMistEnabled && this.bloodProfile.hasBlood()
+			&& !this.simulation.isSleeping() && !this.body.inWater
+			&& this.simulation.getAgeSeconds() < 1.6f && this.body.vel.lengthSquared() > 1.8f * 1.8f) {
+			this.flightDripTimer -= dt;
+			if (this.flightDripTimer <= 0.0f) {
+				this.flightDripTimer = 0.055f + level.random.nextFloat() * 0.030f;
+				BloodParticleEffects.spawnGibTrailDrop(level, this.bloodProfile, this.body.pos, this.body.vel, cfg.bloodIntensity);
+			}
+		}
 
 		Vector3f splashPos = new Vector3f();
 		float waterSplash = this.simulation.consumeWaterSplash(splashPos);

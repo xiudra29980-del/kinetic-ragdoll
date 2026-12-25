@@ -31,56 +31,206 @@ public final class BloodParticleEffects {
 			return;
 		}
 		Minecraft mc = Minecraft.getInstance();
-		TextureAtlasSprite mistSprite = borrowSprite(mc, ParticleTypes.CAMPFIRE_COSY_SMOKE);
-		if (mistSprite == null) {
-			mistSprite = borrowSprite(mc, ParticleTypes.POOF);
-		}
-		TextureAtlasSprite splashSprite = borrowSprite(mc, ParticleTypes.SPLASH);
+		TextureAtlasSprite dropSprite = borrowFluidDropSprite(mc);
 		RandomSource rng = level.random;
 		Vector3f dir = impactDir.lengthSquared() > 1e-4f
 			? new Vector3f(impactDir).normalize()
 			: new Vector3f(0.0f, 0.25f, 0.0f);
 
-		if (mistSprite != null) {
-			int mistCount = Math.max(3, Math.round(6 * intensity));
-			for (int i = 0; i < mistCount; i++) {
-				double speed = 0.07 + rng.nextDouble() * 0.11;
-				mc.particleEngine.add(new BloodMistParticle(
+		// Restrained vanilla-style ballistic fluid blood drops that arc and leave tiny pixel spatters
+		if (dropSprite != null) {
+			int dropCount = Math.max(4, Math.min(10, Math.round(6 * intensity)));
+			for (int i = 0; i < dropCount; i++) {
+				double speed = 0.09 + rng.nextDouble() * 0.14;
+				boolean leavesSpatter = rng.nextFloat() < 0.55f;
+				mc.particleEngine.add(new BloodDropletParticle(
 					level,
-					hitPoint.x + (rng.nextDouble() - 0.5) * 0.14,
-					hitPoint.y + (rng.nextDouble() - 0.5) * 0.14,
-					hitPoint.z + (rng.nextDouble() - 0.5) * 0.14,
-					dir.x * speed + (rng.nextDouble() - 0.5) * 0.07,
-					dir.y * speed + 0.02 + rng.nextDouble() * 0.06,
-					dir.z * speed + (rng.nextDouble() - 0.5) * 0.07,
-					mistSprite,
-					profile.r(), profile.g(), profile.b(),
-					0.12f + rng.nextFloat() * 0.11f,
-					0.46f + rng.nextFloat() * 0.14f,
-					6 + rng.nextInt(5)
+					hitPoint.x + (rng.nextDouble() - 0.5) * 0.10,
+					hitPoint.y + (rng.nextDouble() - 0.5) * 0.10,
+					hitPoint.z + (rng.nextDouble() - 0.5) * 0.10,
+					dir.x * speed + (rng.nextDouble() - 0.5) * 0.09,
+					dir.y * speed + 0.05 + rng.nextDouble() * 0.08,
+					dir.z * speed + (rng.nextDouble() - 0.5) * 0.09,
+					dropSprite,
+					profile.r() * 1.12f, profile.g(), profile.b(),
+					0.048f + rng.nextFloat() * 0.024f,
+					14 + rng.nextInt(11),
+					profile,
+					leavesSpatter,
+					0.85f + rng.nextFloat() * 0.30f
 				));
 			}
 		}
 
-		if (splashSprite != null) {
-			int dropCount = Math.max(4, Math.round(9 * intensity));
-			for (int i = 0; i < dropCount; i++) {
-				double speed = 0.10 + rng.nextDouble() * 0.16;
-				mc.particleEngine.add(new BloodDropletParticle(
+		// Keep combat mist extremely subtle (only 1-2 micro-puffs at normal/high intensity)
+		if (intensity >= 0.85f) {
+			TextureAtlasSprite mistSprite = borrowSprite(mc, ParticleTypes.CAMPFIRE_COSY_SMOKE);
+			if (mistSprite != null) {
+				int mistCount = Math.min(2, Math.round(intensity));
+				for (int i = 0; i < mistCount; i++) {
+					double speed = 0.05 + rng.nextDouble() * 0.06;
+					mc.particleEngine.add(new BloodMistParticle(
+						level,
+						hitPoint.x + (rng.nextDouble() - 0.5) * 0.08,
+						hitPoint.y + (rng.nextDouble() - 0.5) * 0.08,
+						hitPoint.z + (rng.nextDouble() - 0.5) * 0.08,
+						dir.x * speed + (rng.nextDouble() - 0.5) * 0.04,
+						dir.y * speed + 0.01 + rng.nextDouble() * 0.04,
+						dir.z * speed + (rng.nextDouble() - 0.5) * 0.04,
+						mistSprite,
+						profile.r(), profile.g(), profile.b(),
+						0.09f + rng.nextFloat() * 0.05f,
+						0.34f,
+						5 + rng.nextInt(3)
+					));
+				}
+			}
+		}
+	}
+
+	public static void spawnArrowHitBlood(
+		ClientLevel level,
+		BloodProfile profile,
+		Vector3f hitPoint,
+		Vector3f arrowDir,
+		float intensity
+	) {
+		if (level == null || !profile.hasBlood() || intensity <= 0.05f) {
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		TextureAtlasSprite mistSprite = borrowSprite(mc, ParticleTypes.CAMPFIRE_COSY_SMOKE);
+		if (mistSprite == null) {
+			mistSprite = borrowSprite(mc, ParticleTypes.POOF);
+		}
+		TextureAtlasSprite dropSprite = borrowFluidDropSprite(mc);
+		RandomSource rng = level.random;
+		Vector3f dir = arrowDir.lengthSquared() > 1e-4f
+			? new Vector3f(arrowDir).normalize()
+			: new Vector3f(0.0f, 0.1f, 1.0f);
+
+		// Crisp, tight localized blood mist right at the arrow entry/exit impact point
+		if (mistSprite != null) {
+			int mistCount = Math.max(4, Math.min(9, Math.round(6 * intensity)));
+			for (int i = 0; i < mistCount; i++) {
+				double speed = 0.045 + rng.nextDouble() * 0.09;
+				double side = 0.045;
+				mc.particleEngine.add(new BloodMistParticle(
 					level,
-					hitPoint.x + (rng.nextDouble() - 0.5) * 0.12,
-					hitPoint.y + (rng.nextDouble() - 0.5) * 0.12,
-					hitPoint.z + (rng.nextDouble() - 0.5) * 0.12,
-					dir.x * speed + (rng.nextDouble() - 0.5) * 0.12,
-					dir.y * speed + 0.04 + rng.nextDouble() * 0.10,
-					dir.z * speed + (rng.nextDouble() - 0.5) * 0.12,
-					splashSprite,
-					profile.r() * 1.12f, profile.g(), profile.b(),
-					0.055f + rng.nextFloat() * 0.055f,
-					10 + rng.nextInt(8)
+					hitPoint.x + (rng.nextDouble() - 0.5) * 0.06,
+					hitPoint.y + (rng.nextDouble() - 0.5) * 0.06,
+					hitPoint.z + (rng.nextDouble() - 0.5) * 0.06,
+					dir.x * speed + (rng.nextDouble() - 0.5) * side,
+					dir.y * speed + 0.015 + (rng.nextDouble() - 0.5) * side,
+					dir.z * speed + (rng.nextDouble() - 0.5) * side,
+					mistSprite,
+					profile.r() * 1.06f, profile.g(), profile.b(),
+					0.09f + rng.nextFloat() * 0.06f,
+					0.50f + rng.nextFloat() * 0.14f,
+					6 + rng.nextInt(4),
+					1.040f,
+					0.002f,
+					0.78f,
+					1.30f
 				));
 			}
 		}
+
+		// Restrained directional vanilla fluid droplets flying out from arrow impact
+		if (dropSprite != null) {
+			int dropCount = Math.max(3, Math.min(7, Math.round(5 * intensity)));
+			for (int i = 0; i < dropCount; i++) {
+				double speed = 0.10 + rng.nextDouble() * 0.15;
+				boolean leavesSpatter = rng.nextFloat() < 0.50f;
+				mc.particleEngine.add(new BloodDropletParticle(
+					level,
+					hitPoint.x + (rng.nextDouble() - 0.5) * 0.06,
+					hitPoint.y + (rng.nextDouble() - 0.5) * 0.06,
+					hitPoint.z + (rng.nextDouble() - 0.5) * 0.06,
+					dir.x * speed + (rng.nextDouble() - 0.5) * 0.08,
+					dir.y * speed + 0.03 + rng.nextDouble() * 0.07,
+					dir.z * speed + (rng.nextDouble() - 0.5) * 0.08,
+					dropSprite,
+					profile.r() * 1.14f, profile.g(), profile.b(),
+					0.046f + rng.nextFloat() * 0.022f,
+					14 + rng.nextInt(10),
+					profile,
+					leavesSpatter,
+					0.82f + rng.nextFloat() * 0.28f
+				));
+			}
+		}
+	}
+
+	public static void spawnGibTrailDrop(
+		ClientLevel level,
+		BloodProfile profile,
+		Vector3f chunkPos,
+		Vector3f chunkVelMetersPerSec,
+		float intensity
+	) {
+		if (level == null || !profile.hasBlood() || intensity <= 0.05f) {
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		TextureAtlasSprite dropSprite = borrowFluidDropSprite(mc);
+		if (dropSprite == null) {
+			return;
+		}
+		RandomSource rng = level.random;
+		// Convert simulation velocity (m/s) into Minecraft particle velocity (blocks/tick)
+		double invTick = 0.32 / 20.0;
+		double vx = chunkVelMetersPerSec.x * invTick + (rng.nextDouble() - 0.5) * 0.025;
+		double vy = chunkVelMetersPerSec.y * invTick - 0.015 + (rng.nextDouble() - 0.5) * 0.020;
+		double vz = chunkVelMetersPerSec.z * invTick + (rng.nextDouble() - 0.5) * 0.025;
+		mc.particleEngine.add(new BloodDropletParticle(
+			level,
+			chunkPos.x + (rng.nextDouble() - 0.5) * 0.10,
+			chunkPos.y + (rng.nextDouble() - 0.5) * 0.10,
+			chunkPos.z + (rng.nextDouble() - 0.5) * 0.10,
+			vx, vy, vz,
+			dropSprite,
+			profile.r() * 1.10f, profile.g(), profile.b(),
+			0.044f + rng.nextFloat() * 0.022f,
+			14 + rng.nextInt(9),
+			profile,
+			rng.nextFloat() < 0.38f,
+			0.78f
+		));
+	}
+
+	public static void spawnOverhangWallDrip(
+		ClientLevel level,
+		BloodProfile profile,
+		double x,
+		double y,
+		double z
+	) {
+		if (level == null || !profile.hasBlood()) {
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		TextureAtlasSprite dropSprite = borrowFluidDropSprite(mc);
+		if (dropSprite == null) {
+			return;
+		}
+		RandomSource rng = level.random;
+		mc.particleEngine.add(new BloodDropletParticle(
+			level,
+			x + (rng.nextDouble() - 0.5) * 0.06,
+			y,
+			z + (rng.nextDouble() - 0.5) * 0.06,
+			(rng.nextDouble() - 0.5) * 0.008,
+			-0.015,
+			(rng.nextDouble() - 0.5) * 0.008,
+			dropSprite,
+			profile.r() * 0.96f, profile.g(), profile.b(),
+			0.050f + rng.nextFloat() * 0.016f,
+			28,
+			profile,
+			true,
+			0.80f
+		));
 	}
 
 	public static void spawnGibExplosion(
@@ -535,6 +685,20 @@ public final class BloodParticleEffects {
 			0.92f,
 			1.10f
 		));
+	}
+
+	private static TextureAtlasSprite borrowFluidDropSprite(Minecraft mc) {
+		TextureAtlasSprite sprite = borrowSprite(mc, ParticleTypes.FALLING_WATER);
+		if (sprite == null) {
+			sprite = borrowSprite(mc, ParticleTypes.DRIPPING_WATER);
+		}
+		if (sprite == null) {
+			sprite = borrowSprite(mc, ParticleTypes.RAIN);
+		}
+		if (sprite == null) {
+			sprite = borrowSprite(mc, ParticleTypes.SPLASH);
+		}
+		return sprite;
 	}
 
 	private static TextureAtlasSprite borrowSprite(Minecraft mc, ParticleOptions option) {

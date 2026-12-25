@@ -3,6 +3,7 @@ package com.kineticragdoll.client.blood;
 import com.kineticragdoll.client.config.RagdollConfig;
 import com.kineticragdoll.client.physics.MinecraftWorldCollider;
 import com.kineticragdoll.physics.BloodPoolClipper;
+import com.kineticragdoll.physics.BloodWallDripClipper;
 import com.kineticragdoll.physics.WorldCollider;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -39,6 +40,8 @@ public final class BloodPool {
 
 	private final List<WorldCollider.ColliderBox> scratchColliders = new ArrayList<>(16);
 	private final List<BloodPoolClipper.ClippedPatch> scratchPatches = new ArrayList<>(16);
+	private final List<BloodWallDripClipper.WallDripPatch> scratchWallDrips = new ArrayList<>(12);
+	private float overhangDripCooldown = 1.2f;
 
 	public BloodPool(
 		double x,
@@ -60,6 +63,9 @@ public final class BloodPool {
 
 	public void step(float dt) {
 		this.ageSeconds += dt;
+		if (this.overhangDripCooldown > 0.0f) {
+			this.overhangDripCooldown = Math.max(0.0f, this.overhangDripCooldown - dt);
+		}
 	}
 
 	public void stopFeeding() {
@@ -115,7 +121,7 @@ public final class BloodPool {
 		this.scratchColliders.clear();
 		collider.collectBlockColliders(
 			this.x - radius - 0.1,
-			this.y - 0.55,
+			this.y - 1.55,
 			this.z - radius - 0.1,
 			this.x + radius + 0.1,
 			this.y + 0.35,
@@ -168,6 +174,64 @@ public final class BloodPool {
 			emitVertex(pose, vc, x1, y, z1, p.u1(), p.v1(), color, light);
 			emitVertex(pose, vc, x1, y, z0, p.u1(), p.v0(), color, light);
 		}
+
+		// Slowly trickle blood down vertical block walls when the pool overflows an exposed cliff or stair rim
+		BloodWallDripClipper.clipWallDrips(
+			this.x, this.y, this.z, radius, this.maxRadius, this.ageSeconds, this.scratchColliders, this.scratchWallDrips
+		);
+		for (int i = 0; i < this.scratchWallDrips.size(); i++) {
+			BloodWallDripClipper.WallDripPatch d = this.scratchWallDrips.get(i);
+			ResourceLocation dripTex = BloodTextureRegistry.getWallDripTexture(this.textureVariant + d.variantSeed());
+			VertexConsumer dvc = bufferSource.getBuffer(RenderType.entityTranslucent(dripTex, false));
+			BlockPos wallLightPos = BlockPos.containing(
+				(d.x0() + d.x1()) * 0.5 + d.nx() * 0.08,
+				(d.yTop() + d.yBottom()) * 0.5,
+				(d.z0() + d.z1()) * 0.5 + d.nz() * 0.08
+			);
+			int wallLight = LightTexture.pack(
+				level.getBrightness(LightLayer.BLOCK, wallLightPos),
+				level.getBrightness(LightLayer.SKY, wallLightPos)
+			);
+			float wx0 = (float) (d.x0() - cameraPos.x);
+			float wx1 = (float) (d.x1() - cameraPos.x);
+			float wyTop = (float) (d.yTop() - cameraPos.y);
+			float wyBot = (float) (d.yBottom() - cameraPos.y);
+			float wz0 = (float) (d.z0() - cameraPos.z);
+			float wz1 = (float) (d.z1() - cameraPos.z);
+			if (d.nx() > 0.5f) {
+				emitVertex(pose, dvc, wx0, wyTop, wz1, d.u0(), d.vTop(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyBot, wz1, d.u0(), d.vBottom(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyBot, wz0, d.u1(), d.vBottom(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyTop, wz0, d.u1(), d.vTop(), color, wallLight, d.nx(), d.ny(), d.nz());
+			} else if (d.nx() < -0.5f) {
+				emitVertex(pose, dvc, wx0, wyTop, wz0, d.u0(), d.vTop(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyBot, wz0, d.u0(), d.vBottom(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyBot, wz1, d.u1(), d.vBottom(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyTop, wz1, d.u1(), d.vTop(), color, wallLight, d.nx(), d.ny(), d.nz());
+			} else if (d.nz() > 0.5f) {
+				emitVertex(pose, dvc, wx0, wyTop, wz0, d.u0(), d.vTop(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyBot, wz0, d.u0(), d.vBottom(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx1, wyBot, wz0, d.u1(), d.vBottom(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx1, wyTop, wz0, d.u1(), d.vTop(), color, wallLight, d.nx(), d.ny(), d.nz());
+			} else {
+				emitVertex(pose, dvc, wx1, wyTop, wz0, d.u0(), d.vTop(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx1, wyBot, wz0, d.u0(), d.vBottom(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyBot, wz0, d.u1(), d.vBottom(), color, wallLight, d.nx(), d.ny(), d.nz());
+				emitVertex(pose, dvc, wx0, wyTop, wz0, d.u1(), d.vTop(), color, wallLight, d.nx(), d.ny(), d.nz());
+			}
+
+			if (d.reachedAirBottom() && this.overhangDripCooldown <= 0.0f
+				&& this.ageSeconds < this.bleedDuration + 4.5f && cfg.bloodMistEnabled) {
+				this.overhangDripCooldown = 1.4f + level.random.nextFloat() * 1.1f;
+				BloodParticleEffects.spawnOverhangWallDrip(
+					level,
+					this.profile,
+					(d.x0() + d.x1()) * 0.5 + d.nx() * 0.025,
+					d.yBottom() - 0.02,
+					(d.z0() + d.z1()) * 0.5 + d.nz() * 0.025
+				);
+			}
+		}
 	}
 
 	private static void emitVertex(
@@ -181,12 +245,29 @@ public final class BloodPool {
 		int color,
 		int light
 	) {
+		emitVertex(pose, vc, x, y, z, u, v, color, light, 0.0f, 1.0f, 0.0f);
+	}
+
+	private static void emitVertex(
+		PoseStack.Pose pose,
+		VertexConsumer vc,
+		float x,
+		float y,
+		float z,
+		float u,
+		float v,
+		int color,
+		int light,
+		float nx,
+		float ny,
+		float nz
+	) {
 		vc.vertex(pose.pose(), x, y, z)
 			.color(color)
 			.uv(u, v)
 			.overlayCoords(OverlayTexture.NO_OVERLAY)
 			.uv2(light)
-			.normal(pose.normal(), 0.0f, 1.0f, 0.0f)
+			.normal(pose.normal(), nx, ny, nz)
 			.endVertex();
 	}
 }

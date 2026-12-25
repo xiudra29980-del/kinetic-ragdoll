@@ -725,6 +725,249 @@ class RagdollPhysicsTest {
 				+ c2StackedY + ", after=" + c2.getRootPart().pos.y + ")");
 	}
 
+	@Test
+	void sleepingCorpseWakesImmediatelyWhenPartialBlockUnderHeadRemoved() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = buildHumanoid(cfg, 0.05f);
+		sim.applyImpulseAtPoint(new Vector3f(0.0f, 1.5f, -0.1f), new Vector3f(0.0f, -15.0f, 75.0f), 0.38f);
+
+		// Two 1x1 glass blocks spanning Z in [-1, 0] and [0, 1.5] under the fallen corpse
+		java.util.concurrent.atomic.AtomicBoolean headBlockPresent = new java.util.concurrent.atomic.AtomicBoolean(true);
+		WorldCollider glassFloor = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY < 0.0 && maxY > -1.0) {
+				out.add(new WorldCollider.ColliderBox(-1.5, -1.0, -1.5, 1.5, 0.0, 0.65, 0.6f));
+				if (headBlockPresent.get()) {
+					out.add(new WorldCollider.ColliderBox(-1.5, -1.0, 0.65, 1.5, 0.0, 2.5, 0.6f));
+				}
+			}
+		};
+
+		for (int f = 0; f < 240; f++) {
+			sim.step(1.0f / 60.0f, glassFloor);
+		}
+		assertTrue(sim.isSleeping(), "Corpse should sleep on the two-block glass floor before breaking");
+
+		RigidBodyPart head = sim.getParts().get(1);
+		float headYBefore = head.pos.y;
+		// Verify head is resting above the removable block
+		assertTrue(head.pos.z > 0.65f, "Head should rest over the removable glass block, z=" + head.pos.z);
+
+		// Remove ONLY the block under the head while keeping the torso/leg block intact
+		headBlockPresent.set(false);
+		sim.step(1.0f / 60.0f, glassFloor);
+		assertFalse(sim.isSleeping(), "Sleeping corpse MUST wake on the very next frame when partial support under head disappears");
+
+		for (int f = 0; f < 90; f++) {
+			sim.step(1.0f / 60.0f, glassFloor);
+		}
+		assertTrue(Float.isFinite(head.pos.y), "Head position must stay finite after partial floor removal");
+		assertTrue(head.pos.y < headYBefore - 0.15f,
+			"Unsupported head should droop/drop into the hole instead of hovering (before=" + headYBefore + ", after=" + head.pos.y + ")");
+	}
+
+	@Test
+	void midStrideZombieWithLimbSpreadSettlesWithoutTwitchingOrSplits() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+
+		RigidBodyPart body = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 1.125f, 0.0f), new Quaternionf(),
+			new Vector3f(0.25f, 0.375f, 0.125f), new Vector3f(0.0f, 0.375f, 0.0f), 32.0f
+		);
+		RigidBodyPart head = new RigidBodyPart(
+			1, "head", RigidBodyPart.PartRole.HEAD,
+			new Vector3f(0.0f, 1.75f, 0.0f), new Quaternionf(),
+			new Vector3f(0.25f, 0.25f, 0.25f), new Vector3f(0.0f, -0.25f, 0.0f), 9.0f
+		);
+		Quaternionf leftStrideRot = new Quaternionf().rotateX(0.32f);
+		Quaternionf rightStrideRot = new Quaternionf().rotateX(-0.32f);
+		Vector3f leftComOffset = leftStrideRot.transform(new Vector3f(0.0f, -0.375f, 0.0f));
+		Vector3f rightComOffset = rightStrideRot.transform(new Vector3f(0.0f, -0.375f, 0.0f));
+		RigidBodyPart leftLeg = new RigidBodyPart(
+			2, "left_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(0.119f, 0.75f, 0.0f).add(leftComOffset), leftStrideRot,
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, 0.375f, 0.0f), 10.5f
+		);
+		RigidBodyPart rightLeg = new RigidBodyPart(
+			3, "right_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(-0.119f, 0.75f, 0.0f).add(rightComOffset), rightStrideRot,
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, 0.375f, 0.0f), 10.5f
+		);
+
+		sim.addPart(body, true);
+		sim.addPart(head, false);
+		sim.addPart(leftLeg, false);
+		sim.addPart(rightLeg, false);
+
+		Quaternionf neutral = new Quaternionf();
+		sim.addJoint(new RagdollJoint(
+			body, head, new Vector3f(0.0f, 1.50f, 0.0f), new Vector3f(0.0f, 1.0f, 0.0f),
+			neutral, neutral, new Vector3f(0.0f, 1.0f, 0.0f),
+			-0.62f, 0.72f, -0.52f, 0.52f, -0.75f, 0.75f, 0.90f, 0.90f
+		));
+		sim.addJoint(new RagdollJoint(
+			body, leftLeg, new Vector3f(0.119f, 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
+			neutral, neutral, new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.42f, 0.44f, -0.22f, 0.06f, -0.18f, 0.18f, 0.64f, 0.88f
+		));
+		sim.addJoint(new RagdollJoint(
+			body, rightLeg, new Vector3f(-0.119f, 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f),
+			neutral, neutral, new Vector3f(0.0f, -1.0f, 0.0f),
+			-1.42f, 0.44f, -0.06f, 0.22f, -0.18f, 0.18f, 0.64f, 0.88f
+		));
+		sim.addLimbSpreadConstraint(new RagdollSimulation.LimbSpreadConstraint(
+			leftLeg, rightLeg, body, neutral, neutral, neutral, new Vector3f(0.0f, 1.0f, 0.0f), 0.64f
+		));
+		sim.finalizeRestPose();
+
+		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.0f, 1.0f), 0.58f, false, 1234L);
+		sim.applyImpulseAtPoint(new Vector3f(0.04f, 1.24f, -0.1f), new Vector3f(10.0f, 18.0f, 190.0f), 0.38f);
+
+		WorldCollider floor = flatFloor(0.6f);
+		float maxSpread = 0.0f;
+		float maxLateSpeed = 0.0f;
+		Vector3f legAxisA = new Vector3f();
+		Vector3f legAxisB = new Vector3f();
+		for (int f = 0; f < 240; f++) {
+			sim.step(1.0f / 60.0f, floor);
+			leftLeg.rot.transform(new Vector3f(0.0f, -1.0f, 0.0f), legAxisA).normalize();
+			rightLeg.rot.transform(new Vector3f(0.0f, -1.0f, 0.0f), legAxisB).normalize();
+			float dot = Math.max(-1.0f, Math.min(1.0f, legAxisA.dot(legAxisB)));
+			float spread = (float) Math.acos(dot);
+			maxSpread = Math.max(maxSpread, spread);
+			if (f >= 150) {
+				for (RigidBodyPart p : sim.getParts()) {
+					maxLateSpeed = Math.max(maxLateSpeed, p.vel.length());
+				}
+			}
+		}
+
+		assertTrue(sim.isSleeping(), "Mid-stride zombie must settle asleep cleanly without twitching: " + describeSleepState("z", sim));
+		assertTrue(maxSpread <= 0.72f, "Legs must never split apart; maxSpread=" + maxSpread);
+		assertTrue(maxLateSpeed < 0.25f, "Late resting speed must stay calm without twitch spikes; maxLateSpeed=" + maxLateSpeed);
+	}
+
+	@Test
+	void frontalSwordHitProducesNaturalHipBendNotRigidPlank() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = buildHumanoid(cfg, 0.0f);
+		RigidBodyPart body = sim.getParts().get(0);
+		RigidBodyPart rightLeg = sim.getParts().get(4);
+		RigidBodyPart leftLeg = sim.getParts().get(5);
+		Quaternionf neutral = new Quaternionf();
+		sim.addLimbSpreadConstraint(new RagdollSimulation.LimbSpreadConstraint(
+			leftLeg, rightLeg, body, neutral, neutral, neutral, new Vector3f(0.0f, 1.0f, 0.0f), 0.64f
+		));
+		sim.finalizeRestPose();
+
+		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.0f, 1.0f), 0.58f, false, 77L);
+		sim.applyImpulseAtPoint(new Vector3f(0.06f, 1.24f, -0.1f), new Vector3f(0.0f, 22.0f, 240.0f), 0.38f);
+
+		WorldCollider floor = flatFloor(0.6f);
+		float maxHipBend = 0.0f;
+		float maxSpread = 0.0f;
+		Vector3f bodyUp = new Vector3f();
+		Vector3f legUpL = new Vector3f();
+		Vector3f legUpR = new Vector3f();
+		for (int f = 0; f < 90; f++) {
+			sim.step(1.0f / 60.0f, floor);
+			body.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), bodyUp).normalize();
+			leftLeg.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), legUpL).normalize();
+			rightLeg.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), legUpR).normalize();
+			float bendL = (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, bodyUp.dot(legUpL))));
+			float bendR = (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, bodyUp.dot(legUpR))));
+			maxHipBend = Math.max(maxHipBend, Math.max(bendL, bendR));
+			float spread = (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, legUpL.dot(legUpR))));
+			maxSpread = Math.max(maxSpread, spread);
+		}
+
+		assertTrue(maxHipBend > 0.16f, "Frontal hit should produce natural torso/leg bend rather than rigid plank; maxHipBend=" + maxHipBend);
+		assertTrue(maxSpread <= 0.72f, "Hip spread must remain bounded against splits; maxSpread=" + maxSpread);
+	}
+
+	@Test
+	void groundedMeleeImpulseCollapsesHeavilyWithoutBackflipOrLongLaunch() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_EUPHORIA);
+		RagdollSimulation sim = buildHumanoid(cfg, 0.0f);
+		RigidBodyPart body = sim.getParts().get(0);
+		RigidBodyPart rightLeg = sim.getParts().get(4);
+		RigidBodyPart leftLeg = sim.getParts().get(5);
+		Quaternionf neutral = new Quaternionf();
+		sim.addLimbSpreadConstraint(new RagdollSimulation.LimbSpreadConstraint(
+			leftLeg, rightLeg, body, neutral, neutral, neutral, new Vector3f(0.0f, 1.0f, 0.0f), 0.64f
+		));
+		sim.finalizeRestPose();
+
+		// Simulate grounded melee kill (~2.8 m/s initial + residual upper-chest impulse capped at 3.8 rad/s)
+		sim.setInitialVelocity(new Vector3f(0.0f, 0.15f, 2.6f));
+		sim.configureEuphoriaReflex(new Vector3f(0.0f, 0.08f, 1.0f), 0.62f, false, 314L);
+		sim.applyImpulseAtPoint(
+			new Vector3f(0.06f, 1.25f, -0.08f),
+			new Vector3f(0.0f, 0.14f * sim.getTotalMass(), 1.4f * sim.getTotalMass()),
+			0.48f,
+			3.8f
+		);
+
+		WorldCollider floor = flatFloor(0.6f);
+		float maxBodyY = body.pos.y;
+		float maxAngSpeed = 0.0f;
+		float maxZ = body.pos.z;
+		for (int f = 0; f < 180; f++) {
+			sim.step(1.0f / 60.0f, floor);
+			maxBodyY = Math.max(maxBodyY, body.pos.y);
+			maxAngSpeed = Math.max(maxAngSpeed, body.angVel.length());
+			maxZ = Math.max(maxZ, body.pos.z);
+		}
+
+		assertTrue(maxBodyY < 1.28f, "Heavy melee collapse must stay grounded instead of launching upward; maxBodyY=" + maxBodyY);
+		assertTrue(maxAngSpeed < 5.5f, "Melee kill must not trigger cartoon backflip spin; maxAngSpeed=" + maxAngSpeed);
+		assertTrue(maxZ > 0.55f && maxZ < 3.6f, "Corpse should carry clear weight and stop within ~1-3.5 blocks; maxZ=" + maxZ);
+	}
+
+	@Test
+	void bloodWallDripClipperDetectsExposedLedgeAndClipsAtLowerStep() {
+		// (a) Stone-brick ledge with stacked wall below + adjacent same-height interior block on -X
+		List<WorldCollider.ColliderBox> ledgeWorld = List.of(
+			new WorldCollider.ColliderBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.6f),   // ledge top
+			new WorldCollider.ColliderBox(0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.6f),  // wall below ledge
+			new WorldCollider.ColliderBox(-1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.6f)   // interior neighbor on -X
+		);
+		java.util.ArrayList<BloodWallDripClipper.WallDripPatch> earlyDrips = new java.util.ArrayList<>();
+		java.util.ArrayList<BloodWallDripClipper.WallDripPatch> lateDrips = new java.util.ArrayList<>();
+		BloodWallDripClipper.clipWallDrips(0.85, 1.0, 0.5, 0.55f, 0.65f, 1.2f, ledgeWorld, earlyDrips);
+		BloodWallDripClipper.clipWallDrips(0.85, 1.0, 0.5, 0.55f, 0.65f, 6.0f, ledgeWorld, lateDrips);
+
+		assertTrue(earlyDrips.stream().anyMatch(p -> p.nx() > 0.5f), "Exposed +X cliff edge should emit wall drip");
+		assertTrue(earlyDrips.stream().noneMatch(p -> p.nx() < -0.5f), "Interior -X edge with neighbor block must not emit drip");
+		float earlyDrop = earlyDrips.stream().filter(p -> p.nx() > 0.5f).map(p -> p.yTop() - p.yBottom()).findFirst().orElse(0.0f);
+		float lateDrop = lateDrips.stream().filter(p -> p.nx() > 0.5f).map(p -> p.yTop() - p.yBottom()).findFirst().orElse(0.0f);
+		assertTrue(lateDrop > earlyDrop + 0.05f, "Wall drip should creep downward slowly over time (early=" + earlyDrop + ", late=" + lateDrop + ")");
+
+		// (b) Lower protruding stair step at y=0.5 clips yBottom cleanly
+		List<WorldCollider.ColliderBox> stepWorld = List.of(
+			new WorldCollider.ColliderBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.6f),
+			new WorldCollider.ColliderBox(1.0, 0.0, 0.0, 2.0, 0.5, 1.0, 0.6f)
+		);
+		java.util.ArrayList<BloodWallDripClipper.WallDripPatch> stepDrips = new java.util.ArrayList<>();
+		BloodWallDripClipper.clipWallDrips(0.88, 1.0, 0.5, 0.60f, 0.70f, 8.0f, stepWorld, stepDrips);
+		BloodWallDripClipper.WallDripPatch stepPatch = stepDrips.stream().filter(p -> p.nx() > 0.5f).findFirst().orElse(null);
+		assertNotNull(stepPatch, "Upper step edge overflowing above lower step should emit drip");
+		assertTrue(stepPatch.yBottom() >= 0.5f, "Drip must stop at lower step top surface; yBottom=" + stepPatch.yBottom());
+		assertFalse(stepPatch.reachedAirBottom(), "Step-blocked drip must not trigger overhang air dripping");
+
+		// (c) Single overhanging stone block with air below sets reachedAirBottom=true and clamps to box.minY()
+		List<WorldCollider.ColliderBox> overhangWorld = List.of(
+			new WorldCollider.ColliderBox(0.0, 0.5, 0.0, 1.0, 1.0, 1.0, 0.6f)
+		);
+		java.util.ArrayList<BloodWallDripClipper.WallDripPatch> overhangDrips = new java.util.ArrayList<>();
+		BloodWallDripClipper.clipWallDrips(0.88, 1.0, 0.5, 0.60f, 0.70f, 8.0f, overhangWorld, overhangDrips);
+		BloodWallDripClipper.WallDripPatch ovPatch = overhangDrips.stream().filter(p -> p.nx() > 0.5f).findFirst().orElse(null);
+		assertNotNull(ovPatch, "Overhanging ledge should emit wall drip");
+		assertEquals(0.5f, ovPatch.yBottom(), 1e-4f, "Overhang drip must stop cleanly at block bottom");
+		assertTrue(ovPatch.reachedAirBottom(), "Overhang drip hitting air bottom should set reachedAirBottom=true");
+	}
+
 	private static String describeSleepState(String label, RagdollSimulation sim) {
 		StringBuilder sb = new StringBuilder(label).append("(sleep=").append(sim.isSleeping());
 		for (RigidBodyPart p : sim.getParts()) {
