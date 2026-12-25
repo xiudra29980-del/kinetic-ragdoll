@@ -657,7 +657,6 @@ class RagdollPhysicsTest {
 			new Vector3f(0.0f, 1.125f, 0.0f), new Quaternionf(neutral),
 			new Vector3f(0.25f, 0.375f, 0.1875f), new Vector3f(0.0f, -0.375f, 0.0f), 32.0f
 		);
-		// Pillager aiming crossbow: left_arm angled forward & inward across chest
 		Quaternionf aimLeftRot = new Quaternionf(neutral).rotateZYX(0.0f, 0.35f, -1.55f);
 		Vector3f comLocal = new Vector3f(0.0625f, 0.25f, 0.0f);
 		Vector3f shoulderWorld = new Vector3f(-0.3125f, 1.375f, 0.0f);
@@ -679,7 +678,6 @@ class RagdollPhysicsTest {
 			-2.05f, 0.72f, -1.85f, 0.18f, -0.75f, 0.75f, 0.56f, 0.85f
 		));
 		sim.finalizeRestPose();
-		// Push arm strongly inward toward chest
 		leftArm.angVel.set(0.0f, 0.0f, 8.0f);
 		sim.applyImpulseAtPoint(new Vector3f(-0.35f, 1.25f, 0.1f), new Vector3f(60.0f, -10.0f, 20.0f), 0.35f);
 
@@ -688,7 +686,6 @@ class RagdollPhysicsTest {
 			sim.step(1.0f / 60.0f, floor);
 		}
 		Vector3f armLocalInBody = body.rot.transformInverse(new Vector3f(leftArm.pos).sub(body.pos));
-		// In MC neutral body frame, left_arm sits on +X side; it must never penetrate deep inside torso center (x < 0.10)
 		assertTrue(armLocalInBody.x > 0.10f,
 			"Crossbow-aiming left_arm must not clip straight through torso center; armLocalInBody=" + armLocalInBody);
 	}

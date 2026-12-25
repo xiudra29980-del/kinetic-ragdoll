@@ -27,6 +27,7 @@ import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.animal.golem.IronGolem;
 import net.minecraft.world.entity.monster.MagmaCube;
 import net.minecraft.world.entity.monster.Slime;
+import net.minecraft.world.entity.monster.illager.Pillager;
 import net.minecraft.world.entity.monster.warden.Warden;
 import net.minecraft.world.entity.monster.Giant;
 import org.joml.Matrix3f;
@@ -129,7 +130,8 @@ public final class ModelRigExtractor {
 		PhysicsConfig physicsConfig
 	) {
 		M model = resolveModel(renderer, state);
-		Map<String, Matrix4f> neutralModelMats = collectNeutralModelMats(model);
+		boolean isPillager = entity instanceof Pillager;
+		Map<String, Matrix4f> pillagerNeutralMats = isPillager ? collectNeutralModelMats(model) : null;
 		model.setupAnim(state);
 
 		// Build M_renderBase (without bodyRot / deathTime / isUpsideDown)
@@ -259,10 +261,12 @@ public final class ModelRigExtractor {
 			Matrix4f worldMat = new Matrix4f(spawnMat).mul(node.modelPivotMat);
 			Vector3f pivotWorld = worldMat.getTranslation(new Vector3f()).add(entityOrigin);
 			Quaternionf rotWorld = extractRotation(worldMat);
-			Matrix4f neutralMat = neutralModelMats.get(node.name);
-			node.neutralWorldRot = neutralMat != null
-				? extractRotation(new Matrix4f(spawnMat).mul(neutralMat))
-				: new Quaternionf(rotWorld);
+			if (pillagerNeutralMats != null) {
+				Matrix4f neutralMat = pillagerNeutralMats.get(node.name);
+				node.neutralWorldRot = neutralMat != null
+					? extractRotation(new Matrix4f(spawnMat).mul(neutralMat))
+					: new Quaternionf(rotWorld);
+			}
 			Vector3f comWorld = rotWorld.transform(comLocal, new Vector3f()).add(pivotWorld);
 
 			float roleDensity = switch (node.role) {
@@ -304,25 +308,41 @@ public final class ModelRigExtractor {
 			}
 
 			Vector3f anchorWorld = node.rigidBody.getPivotWorldPos(new Vector3f());
-			Vector3f twistLocal = new Vector3f(node.comLocal);
-			if (twistLocal.lengthSquared() < 1e-5f) {
-				twistLocal.set(0.0f, 1.0f, 0.0f);
+			Vector3f twistAxisWorld = new Vector3f(node.rigidBody.pos).sub(anchorWorld);
+			if (twistAxisWorld.lengthSquared() < 1e-5f) {
+				twistAxisWorld.set(0.0f, -1.0f, 0.0f);
 			} else {
-				twistLocal.normalize();
+				twistAxisWorld.normalize();
 			}
-			Vector3f twistAxisWorld = node.rigidBody.rot.transform(twistLocal, new Vector3f()).normalize();
-			Vector3f neutralTwistAxisWorld = node.neutralWorldRot.transform(twistLocal, new Vector3f()).normalize();
 
-			RagdollJoint joint = createAnatomicalJoint(
-				parentRig.rigidBody,
-				node.rigidBody,
-				anchorWorld,
-				twistAxisWorld,
-				parentRig.neutralWorldRot,
-				node.neutralWorldRot,
-				neutralTwistAxisWorld,
-				archetype
-			);
+			RagdollJoint joint;
+			if (isPillager && node.role == RigidBodyPart.PartRole.ARM
+				&& parentRig.neutralWorldRot != null && node.neutralWorldRot != null) {
+				// Pillager-only crossbow-aim fix: keep arm limits anchored to neutral shoulder pose so aiming arms never clip into chest
+				Vector3f twistLocal = new Vector3f(node.comLocal);
+				if (twistLocal.lengthSquared() < 1e-5f) {
+					twistLocal.set(0.0f, 1.0f, 0.0f);
+				} else {
+					twistLocal.normalize();
+				}
+				Vector3f neutralTwistAxisWorld = node.neutralWorldRot.transform(twistLocal, new Vector3f()).normalize();
+				boolean isLeft = node.name.toLowerCase(Locale.ROOT).contains("left");
+				joint = new RagdollJoint(
+					parentRig.rigidBody,
+					node.rigidBody,
+					anchorWorld,
+					twistAxisWorld,
+					parentRig.neutralWorldRot,
+					node.neutralWorldRot,
+					neutralTwistAxisWorld,
+					-2.05f, 0.72f,
+					isLeft ? -1.85f : -0.18f, isLeft ? 0.18f : 1.85f,
+					-0.75f, 0.75f,
+					0.56f, 0.85f
+				);
+			} else {
+				joint = createAnatomicalJoint(parentRig.rigidBody, node.rigidBody, anchorWorld, twistAxisWorld, archetype);
+			}
 			sim.addJoint(joint);
 		}
 
@@ -613,9 +633,6 @@ public final class ModelRigExtractor {
 		RigidBodyPart child,
 		Vector3f anchorWorld,
 		Vector3f twistAxisWorld,
-		Quaternionf neutralParentRot,
-		Quaternionf neutralChildRot,
-		Vector3f neutralTwistAxisWorld,
 		RigArchetype archetype
 	) {
 		String lower = child.name.toLowerCase(Locale.ROOT);
@@ -625,7 +642,6 @@ public final class ModelRigExtractor {
 			case HEAD -> {
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-0.62f, 0.72f, -0.52f, 0.52f, -0.75f, 0.75f,
 					0.90f, 0.90f
 				);
@@ -634,7 +650,6 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.IRON_GOLEM) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-1.65f, 0.65f,
 						isLeft ? -1.35f : -0.45f, isLeft ? 0.45f : 1.35f,
 						-0.50f, 0.50f,
@@ -643,9 +658,8 @@ public final class ModelRigExtractor {
 				}
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-2.05f, 0.72f,
-					isLeft ? -1.85f : -0.18f, isLeft ? 0.18f : 1.85f,
+					isLeft ? -1.85f : -0.55f, isLeft ? 0.55f : 1.85f,
 					-0.75f, 0.75f,
 					0.56f, 0.85f
 				);
@@ -654,7 +668,6 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.SPIDER) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-0.72f, 0.72f, -0.65f, 0.65f, -0.28f, 0.28f,
 						0.78f, 1.15f
 					);
@@ -662,7 +675,6 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.QUADRUPED || archetype == RigArchetype.CREEPER) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-1.12f, 1.02f, -0.32f, 0.32f, -0.22f, 0.22f,
 						0.78f, 0.96f
 					);
@@ -670,7 +682,6 @@ public final class ModelRigExtractor {
 				// Humanoid / Villager legs: fold deeply forward, allow relaxed natural splay without splits!
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-1.50f, 0.44f,
 					isLeft ? -0.32f : -0.10f, isLeft ? 0.10f : 0.32f,
 					-0.24f, 0.24f,
@@ -680,7 +691,6 @@ public final class ModelRigExtractor {
 			case WING -> {
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-0.85f, 0.85f, -1.20f, 1.20f, -0.40f, 0.40f,
 					0.48f, 0.78f
 				);
@@ -688,7 +698,6 @@ public final class ModelRigExtractor {
 			case TAIL -> {
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-0.95f, 0.95f, -0.85f, 0.85f, -0.45f, 0.45f,
 					0.42f, 0.75f
 				);
@@ -697,7 +706,6 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.SPIDER && lower.equals("body1")) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-0.38f, 0.45f, -0.38f, 0.38f, -0.25f, 0.25f,
 						1.35f, 1.12f
 					);
@@ -706,14 +714,12 @@ public final class ModelRigExtractor {
 					// Villager crossed arms: compact rigid-feeling chest assembly
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 						-0.45f, 0.35f, -0.30f, 0.30f, -0.25f, 0.25f,
 						1.10f, 0.95f
 					);
 				}
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
-					neutralParentRot, neutralChildRot, neutralTwistAxisWorld,
 					-0.75f, 0.75f, -0.65f, 0.65f, -0.45f, 0.45f,
 					0.75f, 0.88f
 				);

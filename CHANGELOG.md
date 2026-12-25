@@ -2,6 +2,10 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.5.2+1.21.11] - 2026-12-25
+### Fixed
+- **Restored `1.5.0` Soft Physics Globally + Pillager-Only Arm Clipping Fix**: Reverted `RagdollJoint` and `ModelRigExtractor` back to `v1.5.0+1.21.11`'s soft live-pose joint behavior for all mobs, scoping the neutral-pose shoulder reference + `0.18 rad` inward arm limit strictly to `Pillager` `ARM` joints (`entity instanceof Pillager`) so every other mob keeps its full organic softness while Pillager crossbow-aim arms never clip into the torso.
+
 ## [1.5.1+1.21.11] - 2026-12-25
 ### Fixed
 - **Pillager Crossbow-Aim Arm Torso Clipping**: Ported the anatomical neutral-pose joint reference frame to `1.21.11` (`RagdollJoint` & `ModelRigExtractor.collectNeutralModelMats`) so hard angular limits are always measured against neutral standing pose rather than inward crossbow-aiming/bow/attack death poses, and tightened inward shoulder adduction (`0.18 rad`) so arms never clip straight through the torso back while keeping `1.21.11`'s soft physics and knockback feel intact.
