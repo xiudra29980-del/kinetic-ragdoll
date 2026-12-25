@@ -1,5 +1,6 @@
 package com.kineticragdoll.client.blood;
 
+import com.kineticragdoll.client.ragdoll.RagdollManager;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -7,11 +8,15 @@ import net.minecraft.util.Mth;
 
 /**
  * Ballistic Minecraft-style liquid blood droplet that sprays along impact vectors,
- * arcs under gravity, and splatters/fades upon hitting floors or walls.
+ * arcs under gravity, leaves small pixel blood spatters on floors, and fades cleanly.
  */
 public final class BloodDropletParticle extends SingleQuadParticle {
 	private int groundedTicks;
 	private final int maxGroundedTicks;
+	private final BloodProfile profile;
+	private final boolean leaveGroundSpatter;
+	private final float spatterScale;
+	private boolean spawnedSpatter;
 
 	public BloodDropletParticle(
 		ClientLevel level,
@@ -28,6 +33,27 @@ public final class BloodDropletParticle extends SingleQuadParticle {
 		float size,
 		int lifetimeTicks
 	) {
+		this(level, x, y, z, vx, vy, vz, sprite, r, g, b, size, lifetimeTicks, null, false, 1.0f);
+	}
+
+	public BloodDropletParticle(
+		ClientLevel level,
+		double x,
+		double y,
+		double z,
+		double vx,
+		double vy,
+		double vz,
+		TextureAtlasSprite sprite,
+		float r,
+		float g,
+		float b,
+		float size,
+		int lifetimeTicks,
+		BloodProfile profile,
+		boolean leaveGroundSpatter,
+		float spatterScale
+	) {
 		super(level, x, y, z, sprite);
 		this.xd = vx;
 		this.yd = vy;
@@ -35,13 +61,16 @@ public final class BloodDropletParticle extends SingleQuadParticle {
 		this.setSize(0.02f, 0.02f);
 		this.quadSize = size;
 		this.lifetime = Math.max(6, lifetimeTicks);
-		this.gravity = 0.045f + this.random.nextFloat() * 0.015f;
-		this.friction = 0.96f;
+		this.gravity = 0.052f + this.random.nextFloat() * 0.016f;
+		this.friction = 0.97f;
 		this.hasPhysics = true;
-		this.alpha = 0.94f;
-		this.maxGroundedTicks = 4 + this.random.nextInt(4);
+		this.alpha = 0.95f;
+		this.profile = profile;
+		this.leaveGroundSpatter = leaveGroundSpatter;
+		this.spatterScale = spatterScale;
+		this.maxGroundedTicks = leaveGroundSpatter ? (2 + this.random.nextInt(3)) : (4 + this.random.nextInt(4));
 
-		float shade = 0.72f + this.random.nextFloat() * 0.45f;
+		float shade = 0.72f + this.random.nextFloat() * 0.42f;
 		this.setColor(Mth.clamp(r * shade, 0.0f, 1.0f), Mth.clamp(g * shade, 0.0f, 1.0f), Mth.clamp(b * shade, 0.0f, 1.0f));
 	}
 
@@ -71,6 +100,11 @@ public final class BloodDropletParticle extends SingleQuadParticle {
 
 		boolean hitWall = (Math.abs(preX) > 0.01 && Math.abs(this.xd) < 1e-4)
 			|| (Math.abs(preZ) > 0.01 && Math.abs(this.zd) < 1e-4);
+
+		if (this.onGround && this.leaveGroundSpatter && !this.spawnedSpatter && this.profile != null && this.profile.hasBlood()) {
+			this.spawnedSpatter = true;
+			RagdollManager.getInstance().spawnCombatBloodSpatter(this.level, this.x, this.y, this.z, this.profile, this.spatterScale);
+		}
 
 		if (this.onGround || hitWall) {
 			this.xd *= 0.35f;

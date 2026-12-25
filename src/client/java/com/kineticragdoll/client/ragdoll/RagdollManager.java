@@ -4,6 +4,7 @@ import com.kineticragdoll.KineticRagdollMod;
 import com.kineticragdoll.client.blood.BloodParticleEffects;
 import com.kineticragdoll.client.blood.BloodPool;
 import com.kineticragdoll.client.blood.BloodProfile;
+import com.kineticragdoll.client.blood.BloodSpatter;
 import com.kineticragdoll.client.blood.GibProfile;
 import com.kineticragdoll.client.config.RagdollConfig;
 import com.kineticragdoll.client.physics.MinecraftWorldCollider;
@@ -11,6 +12,7 @@ import com.kineticragdoll.physics.CorpsePileSolver;
 import com.kineticragdoll.physics.PhysicsConfig;
 import com.kineticragdoll.physics.RagdollSimulation;
 import com.kineticragdoll.physics.RigidBodyPart;
+import com.kineticragdoll.physics.WorldCollider;
 import com.mojang.blaze3d.vertex.PoseStack;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -75,7 +77,9 @@ public final class RagdollManager {
 
 	private static final int MAX_ITEM_PROPS = 72;
 	private static final int MAX_SEVERED_LIMBS = 48;
+	private static final int MAX_COMBAT_SPATTERS = 96;
 	private static final long COMBAT_BLOOD_COOLDOWN_MS = 140L;
+	private static final long ARROW_BLOOD_COOLDOWN_MS = 45L;
 
 	private static final class HitRecord {
 		Vec3 sourcePos;
@@ -85,6 +89,8 @@ public final class RagdollManager {
 		float hitHeightRatio = 0.55f;
 		boolean isExplosion;
 		long timestampMs;
+		long lastArrowBloodMs;
+		int lastArrowEntityId = -1;
 	}
 
 	private static final class LingeringPool {
@@ -106,6 +112,8 @@ public final class RagdollManager {
 	private final List<RigidItemProp> itemProps = new ArrayList<>();
 	private final List<SeveredLimbProp> severedLimbs = new ArrayList<>();
 	private final List<LingeringPool> lingeringPools = new ArrayList<>();
+	private final List<BloodSpatter> combatSpatters = new ArrayList<>();
+	private final List<WorldCollider.ColliderBox> spatterProbeBoxes = new ArrayList<>(8);
 	private final CorpsePileSolver pileSolver = new CorpsePileSolver();
 
 	private Vec3 lastExplosionCenter;
@@ -130,6 +138,7 @@ public final class RagdollManager {
 		this.itemProps.clear();
 		this.severedLimbs.clear();
 		this.lingeringPools.clear();
+		this.combatSpatters.clear();
 		this.pileSolver.clear();
 		this.lastExplosionCenter = null;
 		this.lastFrameNanoTime = 0L;
@@ -203,6 +212,53 @@ public final class RagdollManager {
 		return true;
 	}
 
+	public void spawnCombatBloodSpatter(
+		ClientLevel level,
+		double x,
+		double y,
+		double z,
+		BloodProfile profile,
+		float scale
+	) {
+		RagdollConfig cfg = RagdollConfig.get();
+		if (!cfg.enabled || !cfg.bloodEnabled || !cfg.bloodPoolEnabled || level == null || !profile.hasBlood()) {
+			return;
+		}
+		MinecraftWorldCollider collider = new MinecraftWorldCollider(level);
+		this.spatterProbeBoxes.clear();
+		collider.collectBlockColliders(x - 0.12, y - 0.45, z - 0.12, x + 0.12, y + 0.18, z + 0.12, this.spatterProbeBoxes);
+		double bestY = Double.NEGATIVE_INFINITY;
+		for (int i = 0; i < this.spatterProbeBoxes.size(); i++) {
+			WorldCollider.ColliderBox box = this.spatterProbeBoxes.get(i);
+			if (box.minX() <= x + 0.02 && box.maxX() >= x - 0.02
+				&& box.minZ() <= z + 0.02 && box.maxZ() >= z - 0.02
+				&& box.maxY() <= y + 0.16 && box.maxY() > bestY) {
+				bestY = box.maxY();
+			}
+		}
+		if (bestY == Double.NEGATIVE_INFINITY) {
+			return;
+		}
+		for (int i = 0; i < this.combatSpatters.size(); i++) {
+			BloodSpatter existing = this.combatSpatters.get(i);
+			if (Math.abs(existing.y - bestY) < 0.06 && existing.distanceSqXZ(x, z) < 0.085 * 0.085) {
+				return;
+			}
+		}
+		while (this.combatSpatters.size() >= MAX_COMBAT_SPATTERS) {
+			this.combatSpatters.remove(0);
+		}
+		RandomSource rng = level.random;
+		float radius = Mth.clamp(
+			(0.080f + rng.nextFloat() * 0.065f) * scale * (0.75f + 0.25f * cfg.bloodIntensity),
+			0.065f,
+			0.17f
+		);
+		this.combatSpatters.add(new BloodSpatter(
+			x, bestY, z, rng.nextInt(4), profile, radius, 22.0f + rng.nextFloat() * 6.0f
+		));
+	}
+
 	public void recordDamage(LivingEntity victim, DamageSource source) {
 		if (!shouldRagdoll(victim)) {
 			return;
@@ -218,6 +274,8 @@ public final class RagdollManager {
 
 		Entity direct = source.getDirectEntity();
 		Entity attacker = source.getEntity();
+		boolean isArrowHit = (direct instanceof AbstractArrow && !(direct instanceof ThrownTrident))
+			|| source.is(DamageTypeTags.IS_PROJECTILE);
 
 		if (rec.isExplosion && sourcePos != null) {
 			rec.impactDir = victimCenter.subtract(sourcePos).normalize();
@@ -232,7 +290,11 @@ public final class RagdollManager {
 					: (attacker != null && victimCenter.distanceToSqr(attacker.position()) > 1e-4
 						? victimCenter.subtract(attacker.position()).normalize()
 						: new Vec3(0.0, 0.2, 0.0)));
-			rec.hitPoint = clampPointToEntityBox(victim, direct.position());
+			Vec3 rayDir = rec.impactDir.lengthSqr() > 1e-4 ? rec.impactDir : new Vec3(0.0, 0.0, 1.0);
+			Vec3 rayStart = direct.position().subtract(rayDir.scale(1.2));
+			Vec3 rayEnd = direct.position().add(rayDir.scale(1.4));
+			Optional<Vec3> surfaceHit = victim.getBoundingBox().inflate(0.08).clip(rayStart, rayEnd);
+			rec.hitPoint = surfaceHit.orElseGet(() -> clampPointToEntityBox(victim, direct.position()));
 			double relY = (rec.hitPoint.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
 			rec.hitHeightRatio = (float) Mth.clamp(relY, 0.05, 0.98);
 		} else {
@@ -268,24 +330,40 @@ public final class RagdollManager {
 			this.liveArrowTracker.recordHit(victim, arrow, hitWorld, dirWorld, now);
 		}
 
-		// Spawn live combat blood mist & droplets for kinetic impacts while victim stays alive
+		// Spawn crisp localized arrow-hit blood mist (including lethal arrows and rapid shots)
+		// or restrained vanilla-style ballistic fluid droplets for melee kinetic hits.
 		if (cfg.bloodEnabled && cfg.combatBloodEnabled && cfg.bloodMistEnabled
-			&& victim.isAlive() && victim.getHealth() > 0.0f && !victim.isDeadOrDying()
 			&& isKineticBloodDamage(source) && victim.level() instanceof ClientLevel level) {
-			Long lastSpray = this.lastCombatBloodMs.get(victim.getId());
-			if (lastSpray == null || (now - lastSpray) >= COMBAT_BLOOD_COOLDOWN_MS) {
-				BloodProfile profile = BloodProfile.forEntity(victim, cfg.realisticMobBloodColors);
-				if (profile.hasBlood()) {
-					this.lastCombatBloodMs.put(victim.getId(), now);
-					Vec3 hp = rec.hitPoint != null ? rec.hitPoint : victimCenter;
-					Vec3 idir = rec.impactDir != null ? rec.impactDir : new Vec3(0.0, 0.25, 0.0);
-					BloodParticleEffects.spawnCombatSpray(
-						level,
-						profile,
-						new Vector3f((float) hp.x, (float) hp.y, (float) hp.z),
-						new Vector3f((float) idir.x, (float) idir.y, (float) idir.z),
-						cfg.bloodIntensity
-					);
+			BloodProfile profile = BloodProfile.forEntity(victim, cfg.realisticMobBloodColors);
+			if (profile.hasBlood()) {
+				Vec3 hp = rec.hitPoint != null ? rec.hitPoint : victimCenter;
+				Vec3 idir = rec.impactDir != null ? rec.impactDir : new Vec3(0.0, 0.25, 0.0);
+				if (isArrowHit) {
+					int arrowId = direct != null ? direct.getId() : -1;
+					boolean distinctArrow = arrowId != -1 && arrowId != rec.lastArrowEntityId;
+					if (distinctArrow || (now - rec.lastArrowBloodMs) >= ARROW_BLOOD_COOLDOWN_MS) {
+						rec.lastArrowBloodMs = now;
+						rec.lastArrowEntityId = arrowId;
+						BloodParticleEffects.spawnArrowHitBlood(
+							level,
+							profile,
+							new Vector3f((float) hp.x, (float) hp.y, (float) hp.z),
+							new Vector3f((float) idir.x, (float) idir.y, (float) idir.z),
+							cfg.bloodIntensity
+						);
+					}
+				} else if (victim.isAlive() && victim.getHealth() > 0.0f && !victim.isDeadOrDying()) {
+					Long lastSpray = this.lastCombatBloodMs.get(victim.getId());
+					if (lastSpray == null || (now - lastSpray) >= COMBAT_BLOOD_COOLDOWN_MS) {
+						this.lastCombatBloodMs.put(victim.getId(), now);
+						BloodParticleEffects.spawnCombatSpray(
+							level,
+							profile,
+							new Vector3f((float) hp.x, (float) hp.y, (float) hp.z),
+							new Vector3f((float) idir.x, (float) idir.y, (float) idir.z),
+							cfg.bloodIntensity
+						);
+					}
 				}
 			}
 		}
@@ -563,7 +641,10 @@ public final class RagdollManager {
 			}
 
 			if (cfg.bloodEnabled && cfg.bloodMistEnabled && bloodProfile.hasBlood() && mc.level != null) {
-				BloodParticleEffects.spawnDeathSpray(mc.level, bloodProfile, hitPoint, impactDir, isExplosion, cfg.bloodIntensity);
+				float deathSprayIntensity = (rec != null && (now - rec.lastArrowBloodMs) < 120L)
+					? cfg.bloodIntensity * 0.55f
+					: cfg.bloodIntensity;
+				BloodParticleEffects.spawnDeathSpray(mc.level, bloodProfile, hitPoint, impactDir, isExplosion, deathSprayIntensity);
 			}
 
 			addCorpse(corpse, cfg.maxActiveRagdolls);
@@ -699,7 +780,8 @@ public final class RagdollManager {
 			this.liveArrowTracker.pruneStale(level, System.currentTimeMillis());
 		}
 		if (this.corpsesByEntityId.isEmpty() && this.itemProps.isEmpty()
-			&& this.severedLimbs.isEmpty() && this.lingeringPools.isEmpty()) {
+			&& this.severedLimbs.isEmpty() && this.lingeringPools.isEmpty()
+			&& this.combatSpatters.isEmpty()) {
 			return;
 		}
 
@@ -797,6 +879,15 @@ public final class RagdollManager {
 			lp.remainingSeconds -= dt;
 			if (lp.remainingSeconds <= 0.0f) {
 				poolIt.remove();
+			}
+		}
+
+		Iterator<BloodSpatter> spatterIt = this.combatSpatters.iterator();
+		while (spatterIt.hasNext()) {
+			BloodSpatter sp = spatterIt.next();
+			sp.step(dt);
+			if (sp.isExpired()) {
+				spatterIt.remove();
 			}
 		}
 
@@ -1275,6 +1366,11 @@ public final class RagdollManager {
 		RagdollConfig cfg = RagdollConfig.get();
 		if (!cfg.enabled || level == null) {
 			return;
+		}
+		if (cfg.bloodEnabled && cfg.bloodPoolEnabled && !this.combatSpatters.isEmpty()) {
+			for (int i = 0; i < this.combatSpatters.size(); i++) {
+				this.combatSpatters.get(i).submitGeometry(level, poseStack, submitNodeCollector, cameraPos);
+			}
 		}
 		if (cfg.bloodEnabled && cfg.bloodPoolEnabled && !this.lingeringPools.isEmpty()) {
 			for (int i = 0; i < this.lingeringPools.size(); i++) {

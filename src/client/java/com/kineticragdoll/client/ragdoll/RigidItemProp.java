@@ -58,6 +58,7 @@ public final class RigidItemProp {
 
 	private final float maxLifetimeSeconds;
 	private float soundCooldown;
+	private float flightDripTimer = 0.05f;
 	private boolean spawnedLandingBlood;
 	private boolean dedupedAgainstDrop;
 	private boolean discarded;
@@ -145,6 +146,17 @@ public final class RigidItemProp {
 
 		this.simulation.setConfig(cfg.toPhysicsConfig());
 		this.simulation.step(dt, collider);
+
+		if ((this.kind == PropKind.FLESH_GIB || this.kind == PropKind.SLIME_GIB)
+			&& cfg.bloodEnabled && cfg.bloodMistEnabled && this.bloodProfile.hasBlood()
+			&& !this.simulation.isSleeping() && !this.body.inWater
+			&& this.simulation.getAgeSeconds() < 1.35f && this.body.vel.lengthSquared() > 2.2f * 2.2f) {
+			this.flightDripTimer -= dt;
+			if (this.flightDripTimer <= 0.0f) {
+				this.flightDripTimer = 0.085f + level.random.nextFloat() * 0.045f;
+				BloodParticleEffects.spawnGibTrailDrop(level, this.bloodProfile, this.body.pos, this.body.vel, cfg.bloodIntensity * 0.85f);
+			}
+		}
 
 		Vector3f splashPos = new Vector3f();
 		float waterSplash = this.simulation.consumeWaterSplash(splashPos);

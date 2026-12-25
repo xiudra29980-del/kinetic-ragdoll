@@ -14,8 +14,15 @@ import net.minecraft.util.ARGB;
  */
 public final class BloodTextureRegistry {
 	private static final int VARIANT_COUNT = 4;
+	private static final int SPATTER_VARIANT_COUNT = 4;
+	private static final int WALL_DRIP_VARIANT_COUNT = 3;
 	private static final int TEX_SIZE = 24;
+	private static final int SPATTER_TEX_SIZE = 12;
+	private static final int WALL_DRIP_W = 16;
+	private static final int WALL_DRIP_H = 32;
 	private static final Identifier[] IDS = new Identifier[VARIANT_COUNT];
+	private static final Identifier[] SPATTER_IDS = new Identifier[SPATTER_VARIANT_COUNT];
+	private static final Identifier[] WALL_DRIP_IDS = new Identifier[WALL_DRIP_VARIANT_COUNT];
 	private static boolean initialized;
 
 	private BloodTextureRegistry() {
@@ -24,6 +31,16 @@ public final class BloodTextureRegistry {
 	public static Identifier getPoolTexture(int variant) {
 		ensureInitialized();
 		return IDS[Math.floorMod(variant, VARIANT_COUNT)];
+	}
+
+	public static Identifier getSpatterTexture(int variant) {
+		ensureInitialized();
+		return SPATTER_IDS[Math.floorMod(variant, SPATTER_VARIANT_COUNT)];
+	}
+
+	public static Identifier getWallDripTexture(int variant) {
+		ensureInitialized();
+		return WALL_DRIP_IDS[Math.floorMod(variant, WALL_DRIP_VARIANT_COUNT)];
 	}
 
 	private static void ensureInitialized() {
@@ -37,8 +54,21 @@ public final class BloodTextureRegistry {
 			IDS[v] = id;
 			NativeImage img = generatePuddleImage(10_000L + v * 7919L);
 			String label = "kinetic_ragdoll_blood_pool_" + v;
-			DynamicTexture tex = new DynamicTexture(() -> label, img);
-			mc.getTextureManager().register(id, tex);
+			mc.getTextureManager().register(id, new DynamicTexture(() -> label, img));
+		}
+		for (int v = 0; v < SPATTER_VARIANT_COUNT; v++) {
+			Identifier id = KineticRagdollMod.id("dynamic/blood_spatter_" + v);
+			SPATTER_IDS[v] = id;
+			NativeImage img = generateSpatterImage(40_000L + v * 6151L);
+			String label = "kinetic_ragdoll_blood_spatter_" + v;
+			mc.getTextureManager().register(id, new DynamicTexture(() -> label, img));
+		}
+		for (int v = 0; v < WALL_DRIP_VARIANT_COUNT; v++) {
+			Identifier id = KineticRagdollMod.id("dynamic/blood_wall_drip_" + v);
+			WALL_DRIP_IDS[v] = id;
+			NativeImage img = generateWallDripImage(80_000L + v * 9377L);
+			String label = "kinetic_ragdoll_blood_wall_drip_" + v;
+			mc.getTextureManager().register(id, new DynamicTexture(() -> label, img));
 		}
 	}
 
@@ -107,6 +137,108 @@ public final class BloodTextureRegistry {
 				float alpha = v > 1.25f ? 0.93f : 0.76f;
 				int a = Math.round(alpha * 255.0f);
 				img.setPixel(px, py, ARGB.color(a, c, c, c));
+			}
+		}
+
+		return img;
+	}
+
+	private static NativeImage generateSpatterImage(long seed) {
+		NativeImage img = new NativeImage(SPATTER_TEX_SIZE, SPATTER_TEX_SIZE, true);
+		Random rng = new Random(seed);
+
+		float cx = 5.5f + (rng.nextFloat() - 0.5f) * 1.2f;
+		float cy = 5.5f + (rng.nextFloat() - 0.5f) * 1.2f;
+		float mainR = 2.6f + rng.nextFloat() * 0.9f;
+
+		int satCount = 1 + rng.nextInt(2);
+		float[] sx = new float[satCount];
+		float[] sy = new float[satCount];
+		for (int i = 0; i < satCount; i++) {
+			double ang = rng.nextDouble() * Math.PI * 2.0;
+			float dist = 4.0f + rng.nextFloat() * 1.1f;
+			sx[i] = Math.max(1.0f, Math.min(SPATTER_TEX_SIZE - 2.0f, cx + (float) Math.cos(ang) * dist));
+			sy[i] = Math.max(1.0f, Math.min(SPATTER_TEX_SIZE - 2.0f, cy + (float) Math.sin(ang) * dist));
+		}
+
+		for (int py = 0; py < SPATTER_TEX_SIZE; py++) {
+			for (int px = 0; px < SPATTER_TEX_SIZE; px++) {
+				float dx = px + 0.5f - cx;
+				float dy = py + 0.5f - cy;
+				float dSq = dx * dx + dy * dy;
+				float thresh = mainR * mainR * (0.85f + rng.nextFloat() * 0.30f);
+				boolean hitMain = dSq <= thresh;
+				boolean hitSat = false;
+				if (!hitMain) {
+					for (int i = 0; i < satCount; i++) {
+						float sdx = px + 0.5f - sx[i];
+						float sdy = py + 0.5f - sy[i];
+						if (sdx * sdx + sdy * sdy <= 0.72f) {
+							hitSat = true;
+							break;
+						}
+					}
+				}
+				if (!hitMain && !hitSat) {
+					img.setPixel(px, py, 0);
+					continue;
+				}
+				float centerFactor = hitMain ? Math.max(0.0f, 1.0f - (float) Math.sqrt(dSq) / mainR) : 0.3f;
+				float lum = 0.92f - 0.24f * centerFactor + (rng.nextFloat() - 0.5f) * 0.08f;
+				int c = Math.max(118, Math.min(255, Math.round(lum * 255.0f)));
+				int a = Math.round((hitMain ? 0.92f : 0.80f) * 255.0f);
+				img.setPixel(px, py, ARGB.color(a, c, c, c));
+			}
+		}
+		return img;
+	}
+
+	private static NativeImage generateWallDripImage(long seed) {
+		NativeImage img = new NativeImage(WALL_DRIP_W, WALL_DRIP_H, true);
+		Random rng = new Random(seed);
+
+		for (int py = 0; py < WALL_DRIP_H; py++) {
+			for (int px = 0; px < WALL_DRIP_W; px++) {
+				img.setPixel(px, py, 0);
+			}
+		}
+
+		for (int px = 1; px < WALL_DRIP_W - 1; px++) {
+			int depth = 1 + (rng.nextFloat() < 0.7f ? 1 : 0) + (rng.nextFloat() < 0.28f ? 1 : 0);
+			for (int py = 0; py < depth; py++) {
+				float lum = 0.86f - py * 0.06f + (rng.nextFloat() - 0.5f) * 0.08f;
+				int c = Math.max(120, Math.min(255, Math.round(lum * 255.0f)));
+				img.setPixel(px, py, ARGB.color(235, c, c, c));
+			}
+		}
+
+		int streakCount = 3 + (rng.nextBoolean() ? 1 : 0);
+		for (int s = 0; s < streakCount; s++) {
+			int baseSlot = Math.round(((s + 0.5f) * WALL_DRIP_W) / streakCount);
+			int cx = Math.max(1, Math.min(WALL_DRIP_W - 2, baseSlot + rng.nextInt(3) - 1));
+			int len = (s == 1 || (streakCount == 4 && s == 2))
+				? (24 + rng.nextInt(7))
+				: (11 + rng.nextInt(12));
+			len = Math.min(WALL_DRIP_H - 2, len);
+			int halfW = (len > 20 && rng.nextFloat() < 0.6f) ? 1 : 0;
+
+			for (int py = 1; py <= len; py++) {
+				boolean isBulb = py >= len - 2;
+				int w = isBulb ? 1 : (py < 4 ? Math.max(halfW, 1) : halfW);
+				for (int ox = -w; ox <= w; ox++) {
+					int px = cx + ox;
+					if (px < 0 || px >= WALL_DRIP_W) {
+						continue;
+					}
+					if (isBulb && py == len && ox != 0) {
+						continue;
+					}
+					float centerShade = ox == 0 ? 0.78f : 0.94f;
+					float lum = (isBulb ? centerShade - 0.06f : centerShade) + (rng.nextFloat() - 0.5f) * 0.07f;
+					int c = Math.max(110, Math.min(255, Math.round(lum * 255.0f)));
+					int a = (ox != 0 && !isBulb && rng.nextFloat() < 0.25f) ? 185 : 232;
+					img.setPixel(px, py, ARGB.color(a, c, c, c));
+				}
 			}
 		}
 

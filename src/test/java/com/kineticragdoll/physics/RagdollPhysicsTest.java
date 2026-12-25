@@ -569,6 +569,83 @@ class RagdollPhysicsTest {
 			"Upper corpse should wake and drop down when supporting corpses disappear, got y=" + c3.getRootPart().pos.y);
 	}
 
+	@Test
+	void sleepingCorpseWakesImmediatelyWhenPartialBlockUnderHeadRemoved() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = buildHumanoid(cfg, 0.05f);
+		sim.applyImpulseAtPoint(new Vector3f(0.0f, 1.5f, -0.1f), new Vector3f(0.0f, -15.0f, 75.0f), 0.38f);
+
+		java.util.concurrent.atomic.AtomicBoolean headBlockPresent = new java.util.concurrent.atomic.AtomicBoolean(true);
+		WorldCollider glassFloor = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY < 0.0 && maxY > -1.0) {
+				out.add(new WorldCollider.ColliderBox(-1.5, -1.0, -1.5, 1.5, 0.0, 0.65, 0.6f));
+				if (headBlockPresent.get()) {
+					out.add(new WorldCollider.ColliderBox(-1.5, -1.0, 0.65, 1.5, 0.0, 2.5, 0.6f));
+				}
+			}
+		};
+
+		for (int f = 0; f < 240; f++) {
+			sim.step(1.0f / 60.0f, glassFloor);
+		}
+		assertTrue(sim.isSleeping(), "Corpse should sleep on the two-block glass floor before breaking");
+
+		RigidBodyPart head = sim.getParts().get(1);
+		float headYBefore = head.pos.y;
+		assertTrue(head.pos.z > 0.65f, "Head should rest over the removable glass block, z=" + head.pos.z);
+
+		headBlockPresent.set(false);
+		sim.step(1.0f / 60.0f, glassFloor);
+		assertFalse(sim.isSleeping(), "Sleeping corpse MUST wake on the very next frame when partial support under head disappears");
+
+		for (int f = 0; f < 90; f++) {
+			sim.step(1.0f / 60.0f, glassFloor);
+		}
+		assertTrue(Float.isFinite(head.pos.y), "Head position must stay finite after partial floor removal");
+		assertTrue(head.pos.y < headYBefore - 0.15f,
+			"Unsupported head should droop/drop into the hole instead of hovering (before=" + headYBefore + ", after=" + head.pos.y + ")");
+	}
+
+	@Test
+	void bloodWallDripClipperDetectsExposedLedgeAndClipsAtLowerStep() {
+		List<WorldCollider.ColliderBox> ledgeWorld = List.of(
+			new WorldCollider.ColliderBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.6f),
+			new WorldCollider.ColliderBox(0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.6f),
+			new WorldCollider.ColliderBox(-1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.6f)
+		);
+		java.util.ArrayList<BloodWallDripClipper.WallDripPatch> earlyDrips = new java.util.ArrayList<>();
+		java.util.ArrayList<BloodWallDripClipper.WallDripPatch> lateDrips = new java.util.ArrayList<>();
+		BloodWallDripClipper.clipWallDrips(0.85, 1.0, 0.5, 0.55f, 0.65f, 1.2f, ledgeWorld, earlyDrips);
+		BloodWallDripClipper.clipWallDrips(0.85, 1.0, 0.5, 0.55f, 0.65f, 6.0f, ledgeWorld, lateDrips);
+
+		assertTrue(earlyDrips.stream().anyMatch(p -> p.nx() > 0.5f), "Exposed +X cliff edge should emit wall drip");
+		assertTrue(earlyDrips.stream().noneMatch(p -> p.nx() < -0.5f), "Interior -X edge with neighbor block must not emit drip");
+		float earlyDrop = earlyDrips.stream().filter(p -> p.nx() > 0.5f).map(p -> p.yTop() - p.yBottom()).findFirst().orElse(0.0f);
+		float lateDrop = lateDrips.stream().filter(p -> p.nx() > 0.5f).map(p -> p.yTop() - p.yBottom()).findFirst().orElse(0.0f);
+		assertTrue(lateDrop > earlyDrop + 0.05f, "Wall drip should creep downward slowly over time");
+
+		List<WorldCollider.ColliderBox> stepWorld = List.of(
+			new WorldCollider.ColliderBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.6f),
+			new WorldCollider.ColliderBox(1.0, 0.0, 0.0, 2.0, 0.5, 1.0, 0.6f)
+		);
+		java.util.ArrayList<BloodWallDripClipper.WallDripPatch> stepDrips = new java.util.ArrayList<>();
+		BloodWallDripClipper.clipWallDrips(0.88, 1.0, 0.5, 0.60f, 0.70f, 8.0f, stepWorld, stepDrips);
+		BloodWallDripClipper.WallDripPatch stepPatch = stepDrips.stream().filter(p -> p.nx() > 0.5f).findFirst().orElse(null);
+		assertNotNull(stepPatch, "Upper step edge overflowing above lower step should emit drip");
+		assertTrue(stepPatch.yBottom() >= 0.5f, "Drip must stop at lower step top surface");
+		assertFalse(stepPatch.reachedAirBottom(), "Step-blocked drip must not trigger overhang air dripping");
+
+		List<WorldCollider.ColliderBox> overhangWorld = List.of(
+			new WorldCollider.ColliderBox(0.0, 0.5, 0.0, 1.0, 1.0, 1.0, 0.6f)
+		);
+		java.util.ArrayList<BloodWallDripClipper.WallDripPatch> overhangDrips = new java.util.ArrayList<>();
+		BloodWallDripClipper.clipWallDrips(0.88, 1.0, 0.5, 0.60f, 0.70f, 8.0f, overhangWorld, overhangDrips);
+		BloodWallDripClipper.WallDripPatch ovPatch = overhangDrips.stream().filter(p -> p.nx() > 0.5f).findFirst().orElse(null);
+		assertNotNull(ovPatch, "Overhanging ledge should emit wall drip");
+		assertEquals(0.5f, ovPatch.yBottom(), 1e-4f, "Overhang drip must stop cleanly at block bottom");
+		assertTrue(ovPatch.reachedAirBottom(), "Overhang drip hitting air bottom should set reachedAirBottom=true");
+	}
+
 	private static String describeSleepState(String label, RagdollSimulation sim) {
 		StringBuilder sb = new StringBuilder(label).append("(sleep=").append(sim.isSleeping());
 		for (RigidBodyPart p : sim.getParts()) {
