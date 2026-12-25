@@ -2,6 +2,10 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.5.1+1.21.11] - 2026-12-25
+### Fixed
+- **Pillager Crossbow-Aim Arm Torso Clipping**: Ported the anatomical neutral-pose joint reference frame to `1.21.11` (`RagdollJoint` & `ModelRigExtractor.collectNeutralModelMats`) so hard angular limits are always measured against neutral standing pose rather than inward crossbow-aiming/bow/attack death poses, and tightened inward shoulder adduction (`0.18 rad`) so arms never clip straight through the torso back while keeping `1.21.11`'s soft physics and knockback feel intact.
+
 ## [1.5.0+1.21.11] - 2026-12-25
 ### Added
 - **Vanilla-Style Combat Fluid Blood & Ground Spatters**: Upgraded kinetic combat hits to spray restrained, vanilla-styled ballistic fluid droplets (`FALLING_WATER` grayscale sprite tinted per species) that leave small surface-clipped pixel blood spatters on landing blocks (`BloodSpatter`, fading after ~22–28s, capped at 96, controlled via the existing `K` blood settings).

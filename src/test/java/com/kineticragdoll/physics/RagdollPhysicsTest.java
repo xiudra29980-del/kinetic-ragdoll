@@ -646,6 +646,53 @@ class RagdollPhysicsTest {
 		assertTrue(ovPatch.reachedAirBottom(), "Overhang drip hitting air bottom should set reachedAirBottom=true");
 	}
 
+	@Test
+	void pillagerCrossbowAimArmStaysOutsideTorsoUnderCollapse() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+		Quaternionf neutral = new Quaternionf().rotationZ((float) Math.PI); // MC scale(-1,-1,1)
+
+		RigidBodyPart body = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 1.125f, 0.0f), new Quaternionf(neutral),
+			new Vector3f(0.25f, 0.375f, 0.1875f), new Vector3f(0.0f, -0.375f, 0.0f), 32.0f
+		);
+		// Pillager aiming crossbow: left_arm angled forward & inward across chest
+		Quaternionf aimLeftRot = new Quaternionf(neutral).rotateZYX(0.0f, 0.35f, -1.55f);
+		Vector3f comLocal = new Vector3f(0.0625f, 0.25f, 0.0f);
+		Vector3f shoulderWorld = new Vector3f(-0.3125f, 1.375f, 0.0f);
+		Vector3f armComWorld = aimLeftRot.transform(comLocal, new Vector3f()).add(shoulderWorld);
+		RigidBodyPart leftArm = new RigidBodyPart(
+			1, "left_arm", RigidBodyPart.PartRole.ARM,
+			armComWorld, aimLeftRot,
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(comLocal).negate(), 6.5f
+		);
+
+		sim.addPart(body, true);
+		sim.addPart(leftArm, false);
+		Vector3f twistLocal = new Vector3f(comLocal).normalize();
+		sim.addJoint(new RagdollJoint(
+			body, leftArm, shoulderWorld,
+			aimLeftRot.transform(twistLocal, new Vector3f()).normalize(),
+			neutral, neutral,
+			neutral.transform(twistLocal, new Vector3f()).normalize(),
+			-2.05f, 0.72f, -1.85f, 0.18f, -0.75f, 0.75f, 0.56f, 0.85f
+		));
+		sim.finalizeRestPose();
+		// Push arm strongly inward toward chest
+		leftArm.angVel.set(0.0f, 0.0f, 8.0f);
+		sim.applyImpulseAtPoint(new Vector3f(-0.35f, 1.25f, 0.1f), new Vector3f(60.0f, -10.0f, 20.0f), 0.35f);
+
+		WorldCollider floor = flatFloor(0.6f);
+		for (int f = 0; f < 180; f++) {
+			sim.step(1.0f / 60.0f, floor);
+		}
+		Vector3f armLocalInBody = body.rot.transformInverse(new Vector3f(leftArm.pos).sub(body.pos));
+		// In MC neutral body frame, left_arm sits on +X side; it must never penetrate deep inside torso center (x < 0.10)
+		assertTrue(armLocalInBody.x > 0.10f,
+			"Crossbow-aiming left_arm must not clip straight through torso center; armLocalInBody=" + armLocalInBody);
+	}
+
 	private static String describeSleepState(String label, RagdollSimulation sim) {
 		StringBuilder sb = new StringBuilder(label).append("(sleep=").append(sim.isSleeping());
 		for (RigidBodyPart p : sim.getParts()) {
