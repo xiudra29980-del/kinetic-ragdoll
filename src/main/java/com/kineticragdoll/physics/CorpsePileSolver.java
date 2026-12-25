@@ -107,14 +107,45 @@ public final class CorpsePileSolver {
 			this.simBounds.add(computeBounds(sim));
 		}
 
-		// Wake any sleeping corpse whose world AND corpse-pile support vanished
+		// Wake any sleeping corpse whose partial floor support vanished OR whose corpse-pile support vanished
+		boolean[] wokeFromSupportLoss = new boolean[n];
 		for (int i = 0; i < n; i++) {
 			RagdollSimulation sim = sims.get(i);
 			if (!sim.isSleeping()) {
 				continue;
 			}
-			if (!sim.isSupportedByWorld(collider) && !isSupportedBySleepingCorpse(i, sims, this.simBounds)) {
+			if (sim.hasWorldSupportVanished(collider)
+				|| (!sim.isSupportedByWorld(collider) && !isSupportedBySleepingCorpse(i, sims, this.simBounds))) {
 				sim.wakeUp();
+				wokeFromSupportLoss[i] = true;
+			}
+		}
+		// Propagate support-loss wakeups strictly upward so resting bottom corpses are never woken by upper ones
+		for (int pass = 0; pass < 3; pass++) {
+			boolean anyWoken = false;
+			for (int i = 0; i < n; i++) {
+				RagdollSimulation upper = sims.get(i);
+				if (!upper.isSleeping()) {
+					continue;
+				}
+				Aabb bu = this.simBounds.get(i);
+				for (int j = 0; j < n; j++) {
+					if (i == j || !wokeFromSupportLoss[j]) {
+						continue;
+					}
+					Aabb bl = this.simBounds.get(j);
+					boolean xzOverlap = bu.maxX + 0.06f > bl.minX && bu.minX - 0.06f < bl.maxX
+						&& bu.maxZ + 0.06f > bl.minZ && bu.minZ - 0.06f < bl.maxZ;
+					if (xzOverlap && bu.minY >= bl.minY + 0.04f && bu.minY <= bl.maxY + 0.14f) {
+						upper.wakeUp();
+						wokeFromSupportLoss[i] = true;
+						anyWoken = true;
+						break;
+					}
+				}
+			}
+			if (!anyWoken) {
+				break;
 			}
 		}
 
@@ -188,7 +219,7 @@ public final class CorpsePileSolver {
 				solveCorpsePair(pair.simA, pair.simB, h, record);
 			}
 		}
-		// Final world floor projection + anatomical joint re-lock prevents bottom corpses from dipping or hips splays
+		// Final world floor projection + anatomical joint re-lock prevents bottom corpses from dipping or hip splays
 		for (int i = 0; i < n; i++) {
 			RagdollSimulation sim = sims.get(i);
 			if (!sim.isSleeping()) {
@@ -431,9 +462,17 @@ public final class CorpsePileSolver {
 			float angDamp = 1.0f - Math.min(0.55f, 16.0f * dt);
 			if (mobA) {
 				a.angVel.mul(angDamp);
+				if (a.vel.lengthSquared() < 0.025f && a.angVel.lengthSquared() < 0.16f) {
+					a.vel.mul(0.96f);
+					a.angVel.mul(0.92f);
+				}
 			}
 			if (mobB) {
 				b.angVel.mul(angDamp);
+				if (b.vel.lengthSquared() < 0.025f && b.angVel.lengthSquared() < 0.16f) {
+					b.vel.mul(0.96f);
+					b.angVel.mul(0.92f);
+				}
 			}
 		}
 	}
