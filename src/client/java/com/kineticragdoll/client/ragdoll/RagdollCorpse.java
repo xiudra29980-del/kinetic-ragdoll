@@ -224,48 +224,55 @@ public final class RagdollCorpse {
 		if (this.waterSplashCooldownSeconds > 0.0f) {
 			this.waterSplashCooldownSeconds = Math.max(0.0f, this.waterSplashCooldownSeconds - dt);
 		}
+		if (this.simulation.isInWater()) {
+			this.waterRippleTimer += dt;
+		} else {
+			this.waterRippleTimer = 0.0f;
+		}
+		for (int i = 0; i < this.bloodPools.size(); i++) {
+			this.bloodPools.get(i).step(dt);
+		}
 		return this.simulation.consumeMaxImpactSpeed();
 	}
 
-	public float evaluateWaterSplashStrength(float splashSpeed) {
-		if (splashSpeed < 1.35f || this.waterSplashCooldownSeconds > 0.0f) {
+	public float evaluateWaterSplashStrength(float entrySpeed) {
+		if (this.waterSplashCooldownSeconds > 0.0f || entrySpeed < 1.15f) {
 			return 0.0f;
 		}
-		this.waterSplashCooldownSeconds = 0.28f;
-		return Math.min(1.0f, (splashSpeed - 1.35f) / 7.0f);
+		this.waterSplashCooldownSeconds = 0.22f;
+		return Math.min(1.0f, (entrySpeed - 0.8f) / 7.5f);
 	}
 
 	public boolean shouldEmitWaterRipple() {
-		this.waterRippleTimer += 0.016f;
-		if (this.waterRippleTimer >= 0.14f) {
-			this.waterRippleTimer = 0.0f;
-			return true;
-		}
-		return false;
-	}
-
-	public float evaluateCoreImpactSoundStrength(float impactSpeed) {
-		if (impactSpeed < 1.45f || this.soundCooldownSeconds > 0.0f) {
-			return 0.0f;
-		}
-		this.soundCooldownSeconds = 0.20f;
-		return Math.min(1.0f, (impactSpeed - 1.45f) / 7.0f);
-	}
-
-	public float evaluateLimbImpactSoundStrength(float impactSpeed) {
-		float threshold = (this.armorAudioStyle == ArmorAudioStyle.PLATE && this.armorCoverage >= 0.35f) ? 1.38f : 1.65f;
-		if (impactSpeed < threshold || this.limbSoundCooldownSeconds > 0.0f) {
-			return 0.0f;
-		}
-		this.limbSoundCooldownSeconds = this.armorAudioStyle == ArmorAudioStyle.PLATE ? 0.11f : 0.13f;
-		return Math.min(1.0f, (impactSpeed - threshold) / 7.2f);
-	}
-
-	public boolean shouldEmitImpactBlood(float impactSpeed) {
-		if (!this.bloodProfile.hasBlood() || impactSpeed < 2.2f || this.spatterCooldownSeconds > 0.0f) {
+		if (this.waterRippleTimer < 0.24f) {
 			return false;
 		}
-		this.spatterCooldownSeconds = 0.22f;
+		this.waterRippleTimer = 0.0f;
+		return true;
+	}
+
+	public float evaluateCoreImpactSoundStrength(float coreImpact) {
+		if (this.soundCooldownSeconds > 0.0f || coreImpact < 1.95f) {
+			return 0.0f;
+		}
+		this.soundCooldownSeconds = 0.15f;
+		return Math.min(1.0f, (coreImpact - 1.6f) / 7.5f);
+	}
+
+	public float evaluateLimbImpactSoundStrength(float limbImpact) {
+		float threshold = (this.armorAudioStyle == ArmorAudioStyle.PLATE && this.armorCoverage >= 0.35f) ? 1.30f : 1.55f;
+		if (this.limbSoundCooldownSeconds > 0.0f || limbImpact < threshold) {
+			return 0.0f;
+		}
+		this.limbSoundCooldownSeconds = 0.075f;
+		return Math.min(1.0f, (limbImpact - threshold + 0.20f) / 6.5f);
+	}
+
+	public boolean shouldEmitImpactBlood(float maxImpact) {
+		if (!this.bloodProfile.hasBlood() || this.spatterCooldownSeconds > 0.0f || maxImpact < 3.2f) {
+			return false;
+		}
+		this.spatterCooldownSeconds = 0.18f;
 		return true;
 	}
 
@@ -278,13 +285,11 @@ public final class RagdollCorpse {
 			return;
 		}
 
+		// When floating or submerged in water, diffuse subtle crimson clouds instead of flat dry pools
 		if (this.simulation.isInWater()) {
-			for (int i = 0; i < this.bloodPools.size(); i++) {
-				this.bloodPools.get(i).stopFeeding();
-			}
-			if (cfg.bloodMistEnabled && this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds) {
+			if (cfg.bloodMistEnabled && this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds + 2.5f) {
 				this.waterBloodTimer += dt;
-				if (this.waterBloodTimer >= 0.24f) {
+				if (this.waterBloodTimer >= 0.36f) {
 					this.waterBloodTimer = 0.0f;
 					BloodParticleEffects.spawnUnderwaterBloodCloud(level, this.bloodProfile, torso.pos);
 				}
@@ -296,40 +301,44 @@ public final class RagdollCorpse {
 			return;
 		}
 
-		if (this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds && this.bloodPools.size() < 4) {
-			Double groundY = findSupportingGroundY(level, torso.pos.x, torso.pos.y, torso.pos.z, 0.55);
+		// Find supporting surface directly beneath torso
+		float torsoSpeed = torso.vel.length();
+		if (torsoSpeed < 2.4f || this.simulation.getAgeSeconds() > 0.45f) {
+			Double groundY = findSupportingGroundY(level, torso.pos.x, torso.pos.y, torso.pos.z, torso.boundingRadius + 0.35);
 			if (groundY != null) {
-				BloodPool feeding = getActiveFeedingPool();
-				if (feeding == null) {
-					if (this.bloodPools.isEmpty()) {
+				BloodPool active = getActiveFeedingPool();
+				if (active == null) {
+					if (this.bloodPools.size() < 3 && this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds + 1.5f) {
+						float sizeScale = Math.max(0.55f, Math.min(1.5f, this.entity.getBbWidth() / 0.6f));
+						float maxRad = cfg.bloodPoolMaxRadius * this.bloodProfile.poolScale() * sizeScale;
+						int variant = (this.entityId ^ this.bloodPools.size() * 31) & 3;
 						this.bloodPools.add(new BloodPool(
 							torso.pos.x,
 							groundY,
 							torso.pos.z,
-							this.entityId & 3,
+							variant,
 							this.bloodProfile,
-							cfg.bloodPoolMaxRadius * this.bloodProfile.poolScale(),
+							maxRad,
 							cfg.bloodBleedDurationSeconds
 						));
 					}
-				} else if (feeding.distanceSqXZ(torso.pos.x, torso.pos.z) > 0.48 * 0.48) {
-					feeding.stopFeeding();
-					int variant = (this.entityId + this.bloodPools.size() * 3) & 3;
-					this.bloodPools.add(new BloodPool(
-						torso.pos.x,
-						groundY,
-						torso.pos.z,
-						variant,
-						this.bloodProfile,
-						cfg.bloodPoolMaxRadius * 0.65f * this.bloodProfile.poolScale(),
-						cfg.bloodBleedDurationSeconds * 0.55f
-					));
+				} else if (active.distanceSqXZ(torso.pos.x, torso.pos.z) > 0.42 * 0.42) {
+					active.stopFeeding();
+					if (this.bloodPools.size() < 3) {
+						float maxRad = cfg.bloodPoolMaxRadius * 0.62f * this.bloodProfile.poolScale();
+						int variant = (this.entityId + this.bloodPools.size()) & 3;
+						this.bloodPools.add(new BloodPool(
+							torso.pos.x,
+							groundY,
+							torso.pos.z,
+							variant,
+							this.bloodProfile,
+							maxRad,
+							cfg.bloodBleedDurationSeconds * 0.55f
+						));
+					}
 				}
 			}
-		}
-
-		for (int i = 0; i < this.bloodPools.size(); i++) {
-			this.bloodPools.get(i).step(dt);
 		}
 
 		BloodPool active = getActiveFeedingPool();

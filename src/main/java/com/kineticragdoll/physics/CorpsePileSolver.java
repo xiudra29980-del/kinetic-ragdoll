@@ -219,12 +219,11 @@ public final class CorpsePileSolver {
 				solveCorpsePair(pair.simA, pair.simB, h, record);
 			}
 		}
-		// Final world floor projection + anatomical joint re-lock prevents bottom corpses from dipping or hip splays
+		// Final world floor projection prevents lower stacked corpses from ever dipping below solid blocks
 		for (int i = 0; i < n; i++) {
 			RagdollSimulation sim = sims.get(i);
 			if (!sim.isSleeping()) {
 				sim.solveSubstepBlockContacts(h, false);
-				sim.solveSubstepLocalConstraints(h);
 			}
 		}
 
@@ -462,17 +461,9 @@ public final class CorpsePileSolver {
 			float angDamp = 1.0f - Math.min(0.55f, 16.0f * dt);
 			if (mobA) {
 				a.angVel.mul(angDamp);
-				if (a.vel.lengthSquared() < 0.025f && a.angVel.lengthSquared() < 0.16f) {
-					a.vel.mul(0.96f);
-					a.angVel.mul(0.92f);
-				}
 			}
 			if (mobB) {
 				b.angVel.mul(angDamp);
-				if (b.vel.lengthSquared() < 0.025f && b.angVel.lengthSquared() < 0.16f) {
-					b.vel.mul(0.96f);
-					b.angVel.mul(0.92f);
-				}
 			}
 		}
 	}

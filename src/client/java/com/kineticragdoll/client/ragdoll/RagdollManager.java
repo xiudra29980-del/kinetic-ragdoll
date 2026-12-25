@@ -87,14 +87,7 @@ public final class RagdollManager {
 		Vec3 lastMotionPerTick;
 		float hitHeightRatio = 0.55f;
 		boolean isExplosion;
-		boolean isProjectile;
-		long damageTimestampMs;
-		long motionTimestampMs;
-		long localAttackTimestampMs;
-		Vec3 localAttackDir;
-		Vec3 localAttackHitPoint;
-		float localAttackHitRatio = 0.55f;
-		float localAttackPower = 1.0f;
+		long timestampMs;
 		long lastArrowBloodMs;
 		int lastArrowEntityId = -1;
 	}
@@ -219,40 +212,6 @@ public final class RagdollManager {
 		return true;
 	}
 
-	public void recordLocalPlayerAttack(LivingEntity victim, LocalPlayer player, Vec3 hitLocation) {
-		if (!shouldRagdoll(victim) || player == null) {
-			return;
-		}
-		long now = System.currentTimeMillis();
-		HitRecord rec = this.recentHits.computeIfAbsent(victim.getId(), k -> new HitRecord());
-		Vec3 victimCenter = victim.position().add(0.0, victim.getBbHeight() * 0.5, 0.0);
-		Vec3 hitPt = hitLocation != null
-			? clampPointToEntityBox(victim, hitLocation)
-			: victimCenter.add(0.0, victim.getBbHeight() * 0.12, 0.0);
-		double relY = (hitPt.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
-
-		Vec3 away = victimCenter.subtract(player.position());
-		away = new Vec3(away.x, 0.0, away.z);
-		if (away.lengthSqr() > 1e-4) {
-			away = away.normalize();
-		} else {
-			Vec3 look = player.getLookAngle();
-			away = new Vec3(look.x, 0.0, look.z).normalize();
-		}
-		Vec3 lookHoriz = new Vec3(player.getLookAngle().x, 0.0, player.getLookAngle().z);
-		if (lookHoriz.lengthSqr() > 1e-4) {
-			lookHoriz = lookHoriz.normalize();
-		}
-		Vec3 dir = away.scale(0.65).add(lookHoriz.scale(0.35)).add(0.0, 0.06, 0.0).normalize();
-		float power = (0.78f + 0.24f * player.getAttackStrengthScale(0.5f)) * (player.isSprinting() ? 1.15f : 1.0f);
-
-		rec.localAttackDir = dir;
-		rec.localAttackHitPoint = hitPt;
-		rec.localAttackHitRatio = (float) Mth.clamp(relY, 0.08, 0.98);
-		rec.localAttackPower = power;
-		rec.localAttackTimestampMs = now;
-	}
-
 	public void spawnCombatBloodSpatter(
 		ClientLevel level,
 		double x,
@@ -306,7 +265,7 @@ public final class RagdollManager {
 		}
 		long now = System.currentTimeMillis();
 		HitRecord rec = this.recentHits.computeIfAbsent(victim.getId(), k -> new HitRecord());
-		rec.damageTimestampMs = now;
+		rec.timestampMs = now;
 		rec.isExplosion = source.is(DamageTypeTags.IS_EXPLOSION);
 
 		Vec3 victimCenter = victim.position().add(0.0, victim.getBbHeight() * 0.5, 0.0);
@@ -317,7 +276,6 @@ public final class RagdollManager {
 		Entity attacker = source.getEntity();
 		boolean isArrowHit = (direct instanceof AbstractArrow && !(direct instanceof ThrownTrident))
 			|| source.is(DamageTypeTags.IS_PROJECTILE);
-		rec.isProjectile = isArrowHit || (direct != null && !(direct instanceof LivingEntity));
 
 		if (rec.isExplosion && sourcePos != null) {
 			rec.impactDir = victimCenter.subtract(sourcePos).normalize();
@@ -434,45 +392,27 @@ public final class RagdollManager {
 	public void recordMotionPacket(int entityId, Vec3 motionPerTick) {
 		long now = System.currentTimeMillis();
 		HitRecord rec = this.recentHits.computeIfAbsent(entityId, k -> new HitRecord());
-		double horizSq = motionPerTick.x * motionPerTick.x + motionPerTick.z * motionPerTick.z;
-		if (horizSq > 0.0025 || rec.lastMotionPerTick == null || (now - rec.motionTimestampMs) > 450L) {
-			rec.lastMotionPerTick = motionPerTick;
-			rec.motionTimestampMs = now;
-		}
+		rec.lastMotionPerTick = motionPerTick;
+		rec.timestampMs = now;
 
 		RagdollCorpse corpse = this.corpsesByEntityId.get(entityId);
 		if (corpse != null && !corpse.hasAppliedMotionPacketImpulse() && corpse.simulation.getAgeSeconds() < 0.12f) {
 			corpse.markAppliedMotionPacketImpulse();
 			RagdollConfig cfg = RagdollConfig.get();
-			// Grounded heavy corpse cap: late knockback packets add only a restrained residual nudge, never orbiting launches
-			float rawVx = (float) motionPerTick.x * 20.0f;
-			float rawVy = (float) motionPerTick.y * 20.0f;
-			float rawVz = (float) motionPerTick.z * 20.0f;
-			float packetHoriz = (float) Math.sqrt(rawVx * rawVx + rawVz * rawVz);
-			float maxPacketHoriz = (rec.isProjectile ? 6.2f : 3.8f) * Math.max(0.5f, Math.min(1.5f, cfg.deathImpulseMultiplier));
-			if (packetHoriz > maxPacketHoriz) {
-				float s = maxPacketHoriz / packetHoriz;
-				rawVx *= s;
-				rawVz *= s;
-			}
-			rawVy = Mth.clamp(rawVy * (rec.isProjectile ? 0.35f : 0.25f), -3.5f, rec.isProjectile ? 1.4f : 0.8f);
+			Vector3f packetVel = new Vector3f(
+				(float) motionPerTick.x * 20.0f,
+				(float) motionPerTick.y * 20.0f,
+				(float) motionPerTick.z * 20.0f
+			);
 			RigidBodyPart root = corpse.simulation.getRootPart();
 			Vector3f currentVel = root != null ? new Vector3f(root.vel) : new Vector3f();
-			Vector3f deltaVel = new Vector3f(rawVx - currentVel.x, rawVy - currentVel.y, rawVz - currentVel.z);
-			float maxDeltaH = rec.isProjectile ? 3.8f : 2.2f;
-			float dHorizSq = deltaVel.x * deltaVel.x + deltaVel.z * deltaVel.z;
-			if (dHorizSq > maxDeltaH * maxDeltaH) {
-				float s = maxDeltaH / (float) Math.sqrt(dHorizSq);
-				deltaVel.x *= s;
-				deltaVel.z *= s;
-			}
-			deltaVel.y = Mth.clamp(deltaVel.y, -1.5f, rec.isProjectile ? 0.9f : 0.4f);
-			if (deltaVel.lengthSquared() > 0.25f) {
-				Vector3f imp = deltaVel.mul(corpse.simulation.getTotalMass() * 0.72f);
+			Vector3f deltaVel = packetVel.sub(currentVel).mul(cfg.deathImpulseMultiplier);
+			if (deltaVel.lengthSquared() > 0.2f) {
+				Vector3f imp = deltaVel.mul(corpse.simulation.getTotalMass());
 				Vector3f hitPt = rec.hitPoint != null
 					? new Vector3f((float) rec.hitPoint.x, (float) rec.hitPoint.y, (float) rec.hitPoint.z)
-					: corpse.getCorePosition().add(0.0f, 0.12f, 0.0f);
-				corpse.simulation.applyImpulseAtPoint(hitPt, imp, 0.56f, 3.6f);
+					: corpse.getCorePosition().add(0.0f, 0.2f, 0.0f);
+				corpse.simulation.applyImpulseAtPoint(hitPt, imp, 0.65f);
 			}
 		}
 	}
@@ -576,43 +516,25 @@ public final class RagdollManager {
 
 			long now = System.currentTimeMillis();
 			HitRecord rec = this.recentHits.get(entity.getId());
-			boolean recentDamage = rec != null && (now - rec.damageTimestampMs) < 900L;
-			boolean recentMotion = rec != null && rec.lastMotionPerTick != null && (now - rec.motionTimestampMs) < 600L;
-			boolean recentLocal = rec != null && rec.localAttackDir != null && (now - rec.localAttackTimestampMs) < 600L;
-			if (recentMotion && rec.lastMotionPerTick.lengthSqr() > baseVel.lengthSqr()) {
+			boolean recent = rec != null && (now - rec.timestampMs) < 900L;
+			if (recent && rec.lastMotionPerTick != null && rec.lastMotionPerTick.lengthSqr() > baseVel.lengthSqr()) {
 				baseVel = rec.lastMotionPerTick;
 			}
 
-			Vector3f rawVel = new Vector3f(
+			Vector3f initialVel = new Vector3f(
 				(float) baseVel.x * 20.0f,
 				(float) baseVel.y * 20.0f,
 				(float) baseVel.z * 20.0f
 			);
+			sim.setInitialVelocity(initialVel);
 
-			Vector3f impactDir;
-			float hitRatio;
-			Vec3 chosenHitPoint = null;
-			float localPowerScale = 1.0f;
-			boolean isExplosion = recentDamage && rec.isExplosion;
-			boolean isProjectile = recentDamage && rec.isProjectile && !isExplosion;
+			Vector3f impactDir = (recent && rec.impactDir != null)
+				? new Vector3f((float) rec.impactDir.x, (float) rec.impactDir.y, (float) rec.impactDir.z)
+				: new Vector3f(initialVel);
+			float hitRatio = recent ? rec.hitHeightRatio : 0.55f;
+			boolean isExplosion = recent && rec.isExplosion;
 
-			if (recentDamage && rec.impactDir != null && rec.impactDir.lengthSqr() > 1e-4) {
-				impactDir = new Vector3f((float) rec.impactDir.x, (float) rec.impactDir.y, (float) rec.impactDir.z);
-				hitRatio = rec.hitHeightRatio;
-				chosenHitPoint = rec.hitPoint;
-			} else if (recentLocal) {
-				// Fallback when MC skips damage/knockback packets during invulnerableTime > 10 lethal follow-ups
-				impactDir = new Vector3f((float) rec.localAttackDir.x, (float) rec.localAttackDir.y, (float) rec.localAttackDir.z);
-				hitRatio = rec.localAttackHitRatio;
-				chosenHitPoint = rec.localAttackHitPoint;
-				localPowerScale = rec.localAttackPower;
-			} else {
-				impactDir = new Vector3f(rawVel);
-				hitRatio = recentDamage ? rec.hitHeightRatio : 0.55f;
-				chosenHitPoint = recentDamage ? rec.hitPoint : null;
-			}
-
-			Vec3 blastCenterVec = (recentDamage && rec.sourcePos != null) ? rec.sourcePos : null;
+			Vec3 blastCenterVec = (recent && rec.sourcePos != null) ? rec.sourcePos : null;
 			if (!isExplosion && this.lastExplosionCenter != null && (now - this.lastExplosionTimestampMs) < 250L) {
 				double blastDistSq = entity.position().distanceToSqr(this.lastExplosionCenter);
 				float checkRad = computeEffectiveGibExplosionDist(cfg.gibExplosionMaxDist, this.lastExplosionRadius);
@@ -627,105 +549,28 @@ public final class RagdollManager {
 				}
 			}
 
-			// Scale down arcade MC knockback velocity for melee deaths so corpses feel heavy and grounded,
-			// while preserving stronger ballistic knockback for arrows/projectiles (e.g. Punch bows & stair launches).
-			Vector3f initialVel = new Vector3f(rawVel);
-			if (!isExplosion) {
-				float velScale = isProjectile ? 0.62f : 0.36f;
-				initialVel.x *= velScale;
-				initialVel.z *= velScale;
-				float horizSpeed = (float) Math.sqrt(initialVel.x * initialVel.x + initialVel.z * initialVel.z);
-				float maxInitHoriz = (isProjectile ? 6.2f : 3.2f) * Math.max(0.6f, Math.min(1.6f, cfg.deathImpulseMultiplier));
-				if (horizSpeed > maxInitHoriz) {
-					float s = maxInitHoriz / horizSpeed;
-					initialVel.x *= s;
-					initialVel.z *= s;
-				}
-				initialVel.y = Mth.clamp(initialVel.y * (isProjectile ? 0.38f : 0.25f), -3.5f, isProjectile ? 1.8f : 0.9f);
-			}
-			sim.setInitialVelocity(initialVel);
+			sim.configureEuphoriaReflex(impactDir, hitRatio, isExplosion, entity.getUUID().getLeastSignificantBits() ^ entity.tickCount);
 
-			long deathSeed = entity.getUUID().getLeastSignificantBits() ^ entity.tickCount;
-			sim.configureEuphoriaReflex(impactDir, hitRatio, isExplosion, deathSeed);
-
-			// Add localized killing-blow torque impulse WITHOUT double-stacking full initialVel + full punchSpeed
-			Vector3f hitPoint = chosenHitPoint != null
-				? new Vector3f((float) chosenHitPoint.x, (float) chosenHitPoint.y, (float) chosenHitPoint.z)
+			// Add localized killing-blow torque impulse (exact 1.21.11 v1.5.2 parity)
+			Vector3f hitPoint = (recent && rec.hitPoint != null)
+				? new Vector3f((float) rec.hitPoint.x, (float) rec.hitPoint.y, (float) rec.hitPoint.z)
 				: new Vector3f((float) entity.getX(), (float) (entity.getY() + entity.getBbHeight() * hitRatio), (float) entity.getZ());
 
 			if (impactDir.lengthSquared() > 1e-4f) {
 				Vector3f dirNorm = new Vector3f(impactDir).normalize();
-				if (isExplosion) {
-					float punchSpeed = 9.5f;
-					Vector3f punchImpulse = dirNorm.mul(punchSpeed * cfg.deathImpulseMultiplier * sim.getTotalMass());
-					punchImpulse.y += 2.5f * sim.getTotalMass();
-					sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.55f);
-				} else if (isProjectile) {
-					// Crisp ballistic arrow knockback: strong enough to blast mobs down stairs & honor Punch enchants without orbiting
-					Vector3f projDir = new Vector3f(dirNorm.x, Mth.clamp(dirNorm.y * 0.40f, -0.18f, 0.22f), dirNorm.z);
-					if (projDir.lengthSquared() > 1e-4f) {
-						projDir.normalize();
-					} else {
-						projDir.set(dirNorm);
-					}
-					float maxHitY = (float) (entity.getY() + entity.getBbHeight() * 0.84);
-					float minHitY = (float) (entity.getY() + entity.getBbHeight() * 0.22);
-					hitPoint.y = Mth.clamp(hitPoint.y, minHitY, maxHitY);
-
-					float rawHoriz = (float) Math.sqrt(rawVel.x * rawVel.x + rawVel.z * rawVel.z);
-					float desiredSpeed = Mth.clamp(3.9f + Math.min(3.5f, rawHoriz * 0.36f), 3.9f, 7.4f) * cfg.deathImpulseMultiplier;
-					float alreadyAlong = Math.max(0.0f, initialVel.x * projDir.x + initialVel.z * projDir.z);
-					float extraSpeed = Math.max(1.85f, desiredSpeed - alreadyAlong);
-					extraSpeed = Math.min(extraSpeed, 4.8f * Math.max(0.6f, Math.min(1.6f, cfg.deathImpulseMultiplier)));
-
-					Vector3f punchImpulse = new Vector3f(projDir).mul(extraSpeed * sim.getTotalMass());
-					punchImpulse.y += 0.36f * sim.getTotalMass();
-					sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.52f, 4.8f);
-				} else {
-					// Flatten excessive upward angle & clamp hit height so tall mobs (e.g. Pillagers) tilt instead of backflipping
-					Vector3f horizDir = new Vector3f(dirNorm.x, Mth.clamp(dirNorm.y * 0.30f, -0.15f, 0.14f), dirNorm.z);
-					if (horizDir.lengthSquared() > 1e-4f) {
-						horizDir.normalize();
-					} else {
-						horizDir.set(dirNorm);
-					}
-					float maxHitY = (float) (entity.getY() + entity.getBbHeight() * 0.78);
-					float minHitY = (float) (entity.getY() + entity.getBbHeight() * 0.25);
-					hitPoint.y = Mth.clamp(hitPoint.y, minHitY, maxHitY);
-
-					float sideSign = (deathSeed & 1L) == 0L ? 1.0f : -1.0f;
-					Vector3f perp = new Vector3f(-horizDir.z, 0.0f, horizDir.x);
-					if (perp.lengthSquared() > 1e-4f) {
-						perp.normalize();
-						hitPoint.fma(0.06f * sideSign, perp);
-					}
-
-					// Target total grounded speed (~2.4-4.2 m/s scaled gently by config); only add residual impulse
-					float rawHoriz = (float) Math.sqrt(rawVel.x * rawVel.x + rawVel.z * rawVel.z);
-					float desiredSpeed = Mth.clamp(
-						(2.25f + Math.min(1.6f, rawHoriz * 0.18f)) * localPowerScale,
-						2.2f,
-						4.1f
-					) * cfg.deathImpulseMultiplier;
-					float alreadyAlong = Math.max(0.0f, initialVel.x * horizDir.x + initialVel.z * horizDir.z);
-					float extraSpeed = Math.max(1.05f, desiredSpeed - alreadyAlong);
-					extraSpeed = Math.min(extraSpeed, 3.0f * Math.max(0.6f, Math.min(1.5f, cfg.deathImpulseMultiplier)));
-
-					Vector3f punchImpulse = new Vector3f(horizDir).mul(extraSpeed * sim.getTotalMass());
-					punchImpulse.y += 0.14f * sim.getTotalMass();
-					sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.48f, 3.8f);
-				}
+				float punchSpeed = isExplosion ? 9.5f : Math.max(2.6f, Math.min(8.5f, initialVel.length() * 0.75f + 2.4f));
+				Vector3f punchImpulse = dirNorm.mul(punchSpeed * cfg.deathImpulseMultiplier * sim.getTotalMass());
+				punchImpulse.y += (isExplosion ? 2.5f : 0.65f) * sim.getTotalMass();
+				sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.55f);
 			} else {
-				// Off-center upper-body stumble when killed without knockback so knees/hips still fold naturally
+				// Gentle directional slump when killed by poison/fire/starvation without knockback
 				float yawRad = (float) Math.toRadians(entity.yBodyRot);
-				float sideSign = (deathSeed & 1L) == 0L ? 1.0f : -1.0f;
-				Vector3f forward = new Vector3f((float) -Math.sin(yawRad), 0.0f, (float) Math.cos(yawRad));
-				Vector3f right = new Vector3f((float) Math.cos(yawRad), 0.0f, (float) Math.sin(yawRad));
-				Vector3f slumpDir = new Vector3f(forward).mul(0.55f).fma(0.28f * sideSign, right);
-				slumpDir.y = -0.25f;
-				Vector3f shoulderPt = new Vector3f((float) entity.getX(), (float) (entity.getY() + entity.getBbHeight() * 0.78f), (float) entity.getZ())
-					.fma(0.08f * sideSign, right);
-				sim.applyImpulseAtPoint(shoulderPt, slumpDir.mul(sim.getTotalMass() * 1.75f), 0.42f, 3.2f);
+				Vector3f slumpDir = new Vector3f((float) -Math.sin(yawRad) * 0.4f, -0.3f, (float) Math.cos(yawRad) * 0.4f);
+				sim.applyImpulseAtPoint(
+					new Vector3f((float) entity.getX(), (float) (entity.getY() + entity.getBbHeight() * 0.8f), (float) entity.getZ()),
+					slumpDir.mul(sim.getTotalMass() * 1.4f),
+					0.5f
+				);
 			}
 
 			boolean metallic = entity instanceof IronGolem;
@@ -758,7 +603,7 @@ public final class RagdollManager {
 				rig.partScaleByName(),
 				rig.syncedSiblings()
 			);
-			if (recentMotion && rec.lastMotionPerTick.horizontalDistanceSqr() > 0.012) {
+			if (recent && rec.lastMotionPerTick != null) {
 				corpse.markAppliedMotionPacketImpulse();
 			}
 

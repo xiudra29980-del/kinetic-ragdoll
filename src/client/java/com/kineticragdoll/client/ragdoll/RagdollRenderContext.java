@@ -49,6 +49,7 @@ public final class RagdollRenderContext {
 		private final boolean disarmOffHand;
 		private final Map<ModelPart, PartPoseSnapshot> savedParts = new IdentityHashMap<>();
 		private final Map<Model, Boolean> snapshottedModels = new IdentityHashMap<>();
+		private final Map<Model, Boolean> resetOnCloseModels = new IdentityHashMap<>();
 
 		ActiveRender(
 			RagdollCorpse corpse,
@@ -92,12 +93,23 @@ public final class RagdollRenderContext {
 			}
 		}
 
+		public void trackSecondaryModelForReset(Model model) {
+			if (model == null || this.snapshottedModels.containsKey(model)) {
+				return;
+			}
+			this.resetOnCloseModels.putIfAbsent(model, Boolean.TRUE);
+		}
+
 		void restoreAllParts() {
 			for (Map.Entry<ModelPart, PartPoseSnapshot> entry : this.savedParts.entrySet()) {
 				entry.getValue().restore(entry.getKey());
 			}
+			for (Model secondary : this.resetOnCloseModels.keySet()) {
+				ModelRigHelper.resetModelPoses(secondary);
+			}
 			this.savedParts.clear();
 			this.snapshottedModels.clear();
+			this.resetOnCloseModels.clear();
 		}
 	}
 
