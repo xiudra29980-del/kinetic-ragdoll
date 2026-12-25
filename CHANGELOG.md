@@ -2,6 +2,16 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.5.0+1.21.11] - 2026-12-25
+### Added
+- **Vanilla-Style Combat Fluid Blood & Ground Spatters**: Upgraded kinetic combat hits to spray restrained, vanilla-styled ballistic fluid droplets (`FALLING_WATER` grayscale sprite tinted per species) that leave small surface-clipped pixel blood spatters on landing blocks (`BloodSpatter`, fading after ~22–28s, capped at 96, controlled via the existing `K` blood settings).
+- **Exact Arrow-Hit Blood Mist**: Raycasts projectile hits against the target's bounding box to emit crisp, localized blood mist and droplets right at the entry/exit point—even on lethal one-shot arrows and rapid fire.
+- **Airborne Gib Blood Trails**: High-velocity severed limbs and organic/slime gib chunks now shed restrained fluid blood droplet trails along their flight trajectory.
+- **Block-Edge Vertical Wall-Drip Blood Trickles (`BloodWallDripClipper`)**: Ground blood pools overflowing exposed ledges or stair rims now slowly creep down vertical block faces with pixel-art rivulet textures, stopping cleanly at lower steps and occasionally dripping from overhanging bottoms.
+
+### Fixed
+- **Instant Partial-Floor Wakeup**: Sleeping corpses now snapshot every supporting floor collider box per limb and wake on the very next frame if *any* supporting block is removed (propagating strictly upward through resting stacks).
+
 ## [1.4.2] - 2026-12-23
 ### Added
 - **Multi-Corpse OBB Stacking (`CorpsePileSolver`)**: Added lockstep XPBD OBB-vs-OBB collision resolution and inter-corpse friction across all active ragdolls, enabling fallen corpses to stack and drape naturally over each other instead of merging flat on the ground, while cleanly waking upper corpses if lower bodies are knocked away or despawn.
