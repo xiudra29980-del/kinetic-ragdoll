@@ -533,6 +533,9 @@ public final class RagdollSimulation {
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart p = this.parts.get(i);
 			p.lastImpactSpeed = 0.0f;
+			p.substepUpwardPushY = 0.0f;
+			p.substepMaxFloorImpact = 0.0f;
+			p.substepMaxCorpseImpact = 0.0f;
 			p.prevPos.set(p.pos);
 			p.prevRot.set(p.rot);
 
@@ -593,6 +596,7 @@ public final class RagdollSimulation {
 				p.angVel.mul(32.0f / (float) Math.sqrt(angSq));
 			}
 
+			p.predictedVelY = p.vel.y;
 			p.pos.fma(h, p.vel);
 			p.applyWorldRotationDelta(p.angVel.x * h, p.angVel.y * h, p.angVel.z * h);
 		}
@@ -623,6 +627,22 @@ public final class RagdollSimulation {
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart p = this.parts.get(i);
 			p.vel.set(p.pos).sub(p.prevPos).mul(invH);
+
+			// Unilateral XPBD pop suppression: positional depenetration from floors or lower corpses
+			// must never inject spurious upward launch velocity beyond the physical restitution cap.
+			if (p.substepUpwardPushY > 1e-6f) {
+				float floorBounce = (p.substepMaxFloorImpact > this.config.restitutionVelocityThreshold())
+					? Math.min(0.85f, p.substepMaxFloorImpact * this.config.restitution())
+					: 0.0f;
+				float corpseBounce = (p.substepMaxCorpseImpact > 2.4f)
+					? Math.min(0.45f, p.substepMaxCorpseImpact * 0.02f)
+					: 0.0f;
+				float maxAllowedVy = Math.max(p.predictedVelY, Math.max(floorBounce, corpseBounce));
+				if (p.vel.y > maxAllowedVy) {
+					float maxUndo = p.substepUpwardPushY * invH;
+					p.vel.y -= Math.min(p.vel.y - maxAllowedVy, maxUndo);
+				}
+			}
 
 			p.prevRot.conjugate(prevConj);
 			p.rot.mul(prevConj, dq);
