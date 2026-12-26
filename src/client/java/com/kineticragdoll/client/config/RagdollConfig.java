@@ -26,6 +26,9 @@ public final class RagdollConfig {
 	public float jointAngularDamping = 0.84f;
 	public float groundFrictionScale = 1.00f;
 	public float deathImpulseMultiplier = 1.15f;
+	public boolean activeStaggerEnabled = true;
+	public float activeStaggerChance = 0.32f;
+	public float activeStaggerDuration = 1.35f;
 
 	public boolean suppressDeathPoof = true;
 	public boolean disableDeathRedOverlay = true;
@@ -47,6 +50,8 @@ public final class RagdollConfig {
 	public boolean disarmOnDeath = true;
 	public float disarmChance = 0.80f;
 	public boolean stuckArrowsEnabled = true;
+	public boolean wallPinEnabled = true;
+	public float wallPinMaxDist = 2.60f;
 
 	public boolean gibEnabled = true;
 	public float gibExplosionMaxDist = 4.20f;
@@ -91,6 +96,9 @@ public final class RagdollConfig {
 		this.jointAngularDamping = defaults.jointAngularDamping;
 		this.groundFrictionScale = defaults.groundFrictionScale;
 		this.deathImpulseMultiplier = defaults.deathImpulseMultiplier;
+		this.activeStaggerEnabled = defaults.activeStaggerEnabled;
+		this.activeStaggerChance = defaults.activeStaggerChance;
+		this.activeStaggerDuration = defaults.activeStaggerDuration;
 		this.suppressDeathPoof = defaults.suppressDeathPoof;
 		this.disableDeathRedOverlay = defaults.disableDeathRedOverlay;
 		this.playerPushCorpses = defaults.playerPushCorpses;
@@ -109,6 +117,8 @@ public final class RagdollConfig {
 		this.disarmOnDeath = defaults.disarmOnDeath;
 		this.disarmChance = defaults.disarmChance;
 		this.stuckArrowsEnabled = defaults.stuckArrowsEnabled;
+		this.wallPinEnabled = defaults.wallPinEnabled;
+		this.wallPinMaxDist = defaults.wallPinMaxDist;
 		this.gibEnabled = defaults.gibEnabled;
 		this.gibExplosionMaxDist = defaults.gibExplosionMaxDist;
 		this.gibBashHitsRequired = defaults.gibBashHitsRequired;
@@ -178,10 +188,13 @@ public final class RagdollConfig {
 		this.jointAngularDamping = Math.max(0.1f, Math.min(1.5f, this.jointAngularDamping));
 		this.groundFrictionScale = Math.max(0.1f, Math.min(2.5f, this.groundFrictionScale));
 		this.deathImpulseMultiplier = Math.max(0.2f, Math.min(4.0f, this.deathImpulseMultiplier));
+		this.activeStaggerChance = Math.max(0.0f, Math.min(1.0f, this.activeStaggerChance));
+		this.activeStaggerDuration = Math.max(0.5f, Math.min(2.5f, this.activeStaggerDuration));
 		this.bloodIntensity = Math.max(0.1f, Math.min(3.0f, this.bloodIntensity));
 		this.bloodPoolMaxRadius = Math.max(0.20f, Math.min(1.50f, this.bloodPoolMaxRadius));
 		this.bloodBleedDurationSeconds = Math.max(0.8f, Math.min(20.0f, this.bloodBleedDurationSeconds));
 		this.disarmChance = Math.max(0.0f, Math.min(1.0f, this.disarmChance));
+		this.wallPinMaxDist = Math.max(0.8f, Math.min(5.0f, this.wallPinMaxDist));
 		this.gibExplosionMaxDist = Math.max(1.5f, Math.min(10.0f, this.gibExplosionMaxDist));
 		this.gibBashHitsRequired = Math.max(1, Math.min(10, this.gibBashHitsRequired));
 	}
