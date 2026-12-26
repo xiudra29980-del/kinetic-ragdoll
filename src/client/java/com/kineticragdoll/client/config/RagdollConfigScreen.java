@@ -69,6 +69,14 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 			boolButton("kinetic_ragdoll.option.suppress_poof", () -> cfg.suppressDeathPoof, val -> cfg.suppressDeathPoof = val),
 			boolButton("kinetic_ragdoll.option.disable_red_overlay", () -> cfg.disableDeathRedOverlay, val -> cfg.disableDeathRedOverlay = val)
 		);
+		this.list.addSmall(
+			boolButton("kinetic_ragdoll.option.active_stagger", () -> cfg.activeStaggerEnabled, val -> cfg.activeStaggerEnabled = val),
+			floatSlider("kinetic_ragdoll.option.active_stagger_chance", 0.0, 1.0, 0.02, "%.0f%%", () -> (double) cfg.activeStaggerChance, val -> cfg.activeStaggerChance = val.floatValue(), true)
+		);
+		this.list.addSmall(
+			floatSlider("kinetic_ragdoll.option.active_stagger_duration", 0.5, 2.5, 0.05, "%.2fs", () -> (double) cfg.activeStaggerDuration, val -> cfg.activeStaggerDuration = val.floatValue()),
+			null
+		);
 
 		// Section 2: Blood Mist, Pools & Half-Life Gibbing
 		this.list.addHeader(Component.translatable("kinetic_ragdoll.screen.section.blood_gib"));
@@ -106,6 +114,10 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		this.list.addSmall(
 			boolButton("kinetic_ragdoll.option.stuck_arrows", () -> cfg.stuckArrowsEnabled, val -> cfg.stuckArrowsEnabled = val),
 			boolButton("kinetic_ragdoll.option.impact_sounds", () -> cfg.impactSounds, val -> cfg.impactSounds = val)
+		);
+		this.list.addSmall(
+			boolButton("kinetic_ragdoll.option.wall_pin_enabled", () -> cfg.wallPinEnabled, val -> cfg.wallPinEnabled = val),
+			floatSlider("kinetic_ragdoll.option.wall_pin_dist", 0.8, 5.0, 0.2, "%.1fm", () -> (double) cfg.wallPinMaxDist, val -> cfg.wallPinMaxDist = val.floatValue())
 		);
 		this.list.addSmall(
 			boolButton("kinetic_ragdoll.option.push_corpses", () -> cfg.playerPushCorpses, val -> cfg.playerPushCorpses = val),

@@ -1008,6 +1008,215 @@ class RagdollPhysicsTest {
 			"Stairs tumble must not catapult corpse upward, got maxUpVy=" + maxUpVy);
 	}
 
+	@Test
+	void activeStaggerHoldsBalanceStepsBackAndCollapsesLimp() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = buildHumanoid(cfg, 0.0f);
+		RigidBodyPart body = sim.getParts().get(0);
+		RigidBodyPart rightArm = sim.getParts().get(2);
+		RigidBodyPart leftArm = sim.getParts().get(3);
+		RigidBodyPart rightLeg = sim.getParts().get(4);
+		RigidBodyPart leftLeg = sim.getParts().get(5);
+		sim.finalizeRestPose();
+
+		// Hit right chest from the front moving toward +Z
+		Vector3f impactDir = new Vector3f(0.0f, 0.05f, 1.0f);
+		Vector3f woundPos = new Vector3f(-0.18f, 1.25f, -0.08f);
+		sim.setInitialVelocity(new Vector3f(0.0f, 0.0f, 1.5f));
+		sim.configureEuphoriaReflex(impactDir, 0.62f, false, 42L);
+		assertTrue(sim.activateActiveStagger(impactDir, woundPos, 1.25f, 42L));
+		sim.applyImpulseAtPoint(woundPos, new Vector3f(0.0f, 0.0f, 1.1f * sim.getTotalMass()), 0.52f, 2.3f);
+
+		WorldCollider floor = flatFloor(0.6f);
+		float startZ = body.pos.z;
+		float minUpYDuringStagger = 1.0f;
+		float maxArmDiff = 0.0f;
+		float maxSpread = 0.0f;
+		Vector3f bodyUp = new Vector3f();
+		Vector3f rArmAxis = new Vector3f();
+		Vector3f lArmAxis = new Vector3f();
+		Vector3f lLegAxis = new Vector3f();
+		Vector3f rLegAxis = new Vector3f();
+
+		// Phase 1: first 0.55s (~33 frames) must remain upright, step backward, and clutch with closer arm
+		for (int f = 0; f < 33; f++) {
+			sim.step(1.0f / 60.0f, floor);
+			body.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), bodyUp).normalize();
+			minUpYDuringStagger = Math.min(minUpYDuringStagger, bodyUp.y);
+			rightArm.rot.transform(new Vector3f(0.0f, -1.0f, 0.0f), rArmAxis).normalize();
+			leftArm.rot.transform(new Vector3f(0.0f, -1.0f, 0.0f), lArmAxis).normalize();
+			maxArmDiff = Math.max(maxArmDiff, rArmAxis.distance(lArmAxis));
+			leftLeg.rot.transform(new Vector3f(0.0f, -1.0f, 0.0f), lLegAxis).normalize();
+			rightLeg.rot.transform(new Vector3f(0.0f, -1.0f, 0.0f), rLegAxis).normalize();
+			maxSpread = Math.max(maxSpread, (float) Math.acos(Math.max(-1.0f, Math.min(1.0f, lLegAxis.dot(rLegAxis)))));
+		}
+		assertTrue(sim.isActiveStaggering(),
+			"Stagger should still be active at 0.55s (age=" + sim.getAgeSeconds()
+				+ ", bodyPos=" + body.pos + ", bodyUpY=" + bodyUp.y
+				+ ", minUpY=" + minUpYDuringStagger + ")");
+		assertTrue(minUpYDuringStagger > 0.70f, "Torso must fight to stay upright during early stagger; minUpY=" + minUpYDuringStagger);
+		assertTrue(body.pos.z > startZ + 0.35f, "Mob must stumble backward away from impact; deltaZ=" + (body.pos.z - startZ));
+		assertTrue(maxArmDiff > 0.35f, "Clutch arm and free balance arm must diverge clearly; maxArmDiff=" + maxArmDiff);
+		assertTrue(maxSpread <= 0.80f, "Legs must never split while staggering; maxSpread=" + maxSpread);
+
+		// Phase 2: let stamina expire and collapse into a limp sleeping corpse
+		for (int f = 0; f < 240; f++) {
+			sim.step(1.0f / 60.0f, floor);
+		}
+		assertFalse(sim.isActiveStaggering(), "Stagger must end cleanly once duration expires");
+		assertTrue(Float.isFinite(body.pos.y), "Collapsed corpse position must remain finite");
+		assertTrue(body.pos.y < 0.55f, "Mob must collapse flat after active stagger ends; bodyY=" + body.pos.y);
+		assertTrue(sim.isSleeping(), "Collapsed corpse must eventually settle asleep: " + describeSleepState("stagger", sim));
+	}
+
+	@Test
+	void activeStaggerOnRaisedArmZombieClutchesChestWithoutThrowingHandOverhead() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_EUPHORIA);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+		Quaternionf mcBase = new Quaternionf().rotationZ((float) Math.PI);
+		Quaternionf raisedArm = new Quaternionf(mcBase).rotateX(-1.5707964f);
+
+		RigidBodyPart body = new RigidBodyPart(0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 1.125f, 0.0f), new Quaternionf(mcBase),
+			new Vector3f(0.25f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 32.0f);
+		RigidBodyPart head = new RigidBodyPart(1, "head", RigidBodyPart.PartRole.HEAD,
+			new Vector3f(0.0f, 1.75f, 0.0f), new Quaternionf(mcBase),
+			new Vector3f(0.25f, 0.25f, 0.25f), new Vector3f(0.0f, 0.25f, 0.0f), 9.0f);
+		Vector3f rSh = new Vector3f(0.3125f, 1.375f, 0.0f);
+		Vector3f lSh = new Vector3f(-0.3125f, 1.375f, 0.0f);
+		RigidBodyPart rArm = new RigidBodyPart(2, "right_arm", RigidBodyPart.PartRole.ARM,
+			raisedArm.transform(new Vector3f(0.0625f, 0.25f, 0.0f), new Vector3f()).add(rSh), new Quaternionf(raisedArm),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(-0.0625f, -0.25f, 0.0f), 6.5f);
+		RigidBodyPart lArm = new RigidBodyPart(3, "left_arm", RigidBodyPart.PartRole.ARM,
+			raisedArm.transform(new Vector3f(-0.0625f, 0.25f, 0.0f), new Vector3f()).add(lSh), new Quaternionf(raisedArm),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0625f, -0.25f, 0.0f), 6.5f);
+		RigidBodyPart rLeg = new RigidBodyPart(4, "right_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(0.119f, 0.375f, 0.0f), new Quaternionf(mcBase),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 10.5f);
+		RigidBodyPart lLeg = new RigidBodyPart(5, "left_leg", RigidBodyPart.PartRole.LEG,
+			new Vector3f(-0.119f, 0.375f, 0.0f), new Quaternionf(mcBase),
+			new Vector3f(0.125f, 0.375f, 0.125f), new Vector3f(0.0f, -0.375f, 0.0f), 10.5f);
+		sim.addPart(body, true); sim.addPart(head, false); sim.addPart(rArm, false);
+		sim.addPart(lArm, false); sim.addPart(rLeg, false); sim.addPart(lLeg, false);
+
+		sim.addJoint(new RagdollJoint(body, head, new Vector3f(0.0f, 1.50f, 0.0f), new Vector3f(0.0f, 1.0f, 0.0f), -0.62f, 0.72f, -0.52f, 0.52f, -0.75f, 0.75f, 0.90f, 0.90f));
+		sim.addJoint(new RagdollJoint(body, rArm, rSh, new Vector3f(rArm.pos).sub(rSh).normalize(), -2.05f, 0.72f, -0.55f, 1.85f, -0.75f, 0.75f, 0.56f, 0.85f));
+		sim.addJoint(new RagdollJoint(body, lArm, lSh, new Vector3f(lArm.pos).sub(lSh).normalize(), -2.05f, 0.72f, -1.85f, 0.55f, -0.75f, 0.75f, 0.56f, 0.85f));
+		sim.addJoint(new RagdollJoint(body, rLeg, new Vector3f(0.119f, 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f), -1.50f, 0.44f, -0.10f, 0.32f, -0.24f, 0.24f, 0.75f, 0.96f));
+		sim.addJoint(new RagdollJoint(body, lLeg, new Vector3f(-0.119f, 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f), -1.50f, 0.44f, -0.32f, 0.10f, -0.24f, 0.24f, 0.75f, 0.96f));
+		sim.finalizeRestPose();
+
+		// Chest shot on raised-arm zombie: clutch arm must stay near chest height, never flung overhead above head!
+		Vector3f impactDir = new Vector3f(0.0f, 0.0f, 1.0f);
+		Vector3f woundPos = new Vector3f(0.16f, 1.18f, -0.10f);
+		assertTrue(sim.activateActiveStagger(impactDir, woundPos, 1.25f, 77L));
+		sim.applyImpulseAtPoint(woundPos, new Vector3f(0.0f, 0.0f, 1.2f * sim.getTotalMass()), 0.52f, 2.3f);
+
+		WorldCollider floor = flatFloor(0.6f);
+		float maxArmHandYAboveHead = Float.NEGATIVE_INFINITY;
+		for (int f = 0; f < 36; f++) {
+			sim.step(1.0f / 60.0f, floor);
+			Vector3f rHand = rArm.rot.transform(new Vector3f(0.0f, 0.375f, 0.0f)).add(rArm.pos);
+			maxArmHandYAboveHead = Math.max(maxArmHandYAboveHead, rHand.y - head.pos.y);
+		}
+		assertTrue(sim.isActiveStaggering(), "Raised-arm zombie should hold stagger through 0.6s");
+		assertTrue(maxArmHandYAboveHead < 0.05f,
+			"Raised-arm zombie clutch hand must target chest/gut instead of throwing overhead; maxHandAboveHead=" + maxArmHandYAboveHead);
+	}
+
+	@Test
+	void activeStaggerAbortsImmediatelyOnCliffDropOrExplosion() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+
+		// (a) Cliff drop-off aborts active stagger immediately
+		RagdollSimulation ledgeSim = buildHumanoid(cfg, 0.0f);
+		ledgeSim.finalizeRestPose();
+		WorldCollider narrowLedge = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY < 0.0 && maxY > -1.0) {
+				out.add(new WorldCollider.ColliderBox(-1.0, -1.0, -1.0, 1.0, 0.0, 0.45, 0.6f));
+			}
+		};
+		assertTrue(ledgeSim.activateActiveStagger(
+			new Vector3f(0.0f, 0.0f, 1.0f),
+			new Vector3f(0.15f, 1.25f, -0.05f),
+			1.5f,
+			99L
+		));
+		for (int f = 0; f < 90; f++) {
+			ledgeSim.step(1.0f / 60.0f, narrowLedge);
+		}
+		assertFalse(ledgeSim.isActiveStaggering(), "Stepping off a cliff must immediately cancel active stagger");
+		assertTrue(ledgeSim.getRootPart().pos.y < 0.1f, "Mob must fall down off the cliff; y=" + ledgeSim.getRootPart().pos.y);
+
+		// (b) Radial explosion cancels active stagger immediately
+		RagdollSimulation blastSim = buildHumanoid(cfg, 0.0f);
+		blastSim.finalizeRestPose();
+		assertTrue(blastSim.activateActiveStagger(
+			new Vector3f(0.0f, 0.0f, 1.0f),
+			new Vector3f(0.0f, 1.25f, -0.05f),
+			1.8f,
+			101L
+		));
+		assertTrue(blastSim.isActiveStaggering());
+		blastSim.applyRadialExplosion(new Vector3f(0.0f, 1.0f, -1.0f), 6.0f, 10.0f, 7L);
+		assertFalse(blastSim.isActiveStaggering(), "External explosion must immediately cancel active stagger");
+	}
+
+	@Test
+	void arrowWallPinCarriesDanglesAndDropsImmediatelyWhenWallBlockBroken() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = buildHumanoid(cfg, 0.0f);
+		RigidBodyPart body = sim.getParts().get(0);
+		sim.finalizeRestPose();
+
+		WorldCollider.ColliderBox wallBox = new WorldCollider.ColliderBox(-1.0, 0.0, 1.2, 1.0, 3.0, 2.2, 0.6f);
+		java.util.concurrent.atomic.AtomicBoolean wallPresent = new java.util.concurrent.atomic.AtomicBoolean(true);
+		WorldCollider roomWithWall = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY < 0.0 && maxY > -1.0) {
+				out.add(new WorldCollider.ColliderBox(-20.0, -1.0, -20.0, 20.0, 0.0, 20.0, 0.6f));
+			}
+			if (wallPresent.get() && maxZ > 1.2 && minZ < 2.2 && maxX > -1.0 && minX < 1.0 && maxY > 0.0 && minY < 3.0) {
+				out.add(wallBox);
+			}
+		};
+
+		// Shoot chest horizontally toward +Z wall located 1.2m behind the zombie
+		Vector3f hitPoint = new Vector3f(0.0f, 1.32f, -0.05f);
+		Vector3f wallSurface = new Vector3f(0.0f, 1.48f, 1.20f);
+		Vector3f wallNormal = new Vector3f(0.0f, 0.0f, -1.0f);
+		Vector3f worldPinPos = new Vector3f(wallSurface).fma(0.12f, wallNormal);
+		Vector3f arrowDir = new Vector3f(0.0f, 0.06f, 1.0f).normalize();
+
+		assertTrue(sim.armWallPin(body, hitPoint, worldPinPos, wallSurface, wallNormal, arrowDir, wallBox));
+		boolean sawLockEvent = false;
+		for (int f = 0; f < 180; f++) {
+			sim.step(1.0f / 60.0f, roomWithWall);
+			if (sim.consumeWallPinLockEvent(null, null)) {
+				sawLockEvent = true;
+			}
+		}
+
+		assertTrue(sawLockEvent, "Flight-to-pin should carry torso to the wall and fire lock event");
+		assertTrue(sim.isWallPinLocked(), "Corpse must remain locked to the wall while wall block exists");
+		assertTrue(body.pos.y > 0.95f, "Wall-pinned corpse must hang elevated on the wall; bodyY=" + body.pos.y);
+		assertTrue(Math.abs(body.pos.z - worldPinPos.z) < 0.25f, "Pinned torso must stay snugly against wall face; z=" + body.pos.z);
+
+		// First melee hit rattles; second hit rips free (tested via separate check before wall break)
+		assertFalse(sim.damageWallPinAndCheckReleased(), "First strike should rattle pinned corpse without detaching yet");
+		assertTrue(sim.isWallPinLocked());
+
+		// Break the supporting wall block — corpse must immediately unpin, wake, and drop to the floor!
+		wallPresent.set(false);
+		sim.step(1.0f / 60.0f, roomWithWall);
+		assertFalse(sim.isPinnedToWall(), "Mining the wall block must immediately release wall pin");
+		assertFalse(sim.isSleeping(), "Unpinned corpse must wake immediately");
+
+		for (int f = 0; f < 180; f++) {
+			sim.step(1.0f / 60.0f, roomWithWall);
+		}
+		assertTrue(body.pos.y < 0.50f, "Released corpse must fall cleanly onto the floor; bodyY=" + body.pos.y);
+	}
+
 	private static String describeSleepState(String label, RagdollSimulation sim) {
 		StringBuilder sb = new StringBuilder(label).append("(sleep=").append(sim.isSleeping());
 		for (RigidBodyPart p : sim.getParts()) {

@@ -5,6 +5,7 @@ import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -17,6 +18,8 @@ public class EntityRenderDispatcherMixin {
 		E entity, Frustum frustum, double x, double y, double z, CallbackInfoReturnable<Boolean> cir
 	) {
 		if (entity instanceof LivingEntity living && RagdollManager.getInstance().shouldSuppressVanillaRender(living)) {
+			cir.setReturnValue(false);
+		} else if (entity instanceof AbstractArrow arrow && RagdollManager.getInstance().shouldSuppressArrowRender(arrow)) {
 			cir.setReturnValue(false);
 		}
 	}

@@ -38,6 +38,7 @@ public final class StuckArrowAttachment {
 	public final Vector3f localOffset = new Vector3f();
 	public final Vector3f localDirection = new Vector3f(1.0f, 0.0f, 0.0f);
 	public final ArrowKind kind;
+	public boolean wallPinArrow;
 
 	public StuckArrowAttachment(
 		RigidBodyPart attachedPart,
@@ -69,13 +70,33 @@ public final class StuckArrowAttachment {
 		Vec3 cameraPos,
 		float sinkY
 	) {
+		submit(level, poseStack, submitNodeCollector, cameraPos, sinkY, null);
+	}
+
+	public void submit(
+		ClientLevel level,
+		PoseStack poseStack,
+		SubmitNodeCollector submitNodeCollector,
+		Vec3 cameraPos,
+		float sinkY,
+		com.kineticragdoll.physics.RagdollSimulation.WallPinConstraint activeWallPin
+	) {
 		if (this.attachedPart == null) {
 			return;
 		}
 
-		Vector3f worldPos = this.attachedPart.rot.transform(this.localOffset, new Vector3f()).add(this.attachedPart.pos);
-		worldPos.y -= sinkY;
-		Vector3f worldDir = this.attachedPart.rot.transform(this.localDirection, new Vector3f()).normalize();
+		Vector3f worldPos;
+		Vector3f worldDir;
+		if (this.wallPinArrow && activeWallPin != null && activeWallPin.isLocked()) {
+			// While pinned to a solid wall, keep the arrow shaft firmly embedded straight into the wall face
+			worldDir = new Vector3f(activeWallPin.getArrowDirWorld()).normalize();
+			worldPos = new Vector3f(activeWallPin.getWallSurfacePos()).fma(-0.07f, worldDir);
+			worldPos.y -= sinkY;
+		} else {
+			worldPos = this.attachedPart.rot.transform(this.localOffset, new Vector3f()).add(this.attachedPart.pos);
+			worldPos.y -= sinkY;
+			worldDir = this.attachedPart.rot.transform(this.localDirection, new Vector3f()).normalize();
+		}
 
 		double dx = worldPos.x - cameraPos.x;
 		double dy = worldPos.y - cameraPos.y;

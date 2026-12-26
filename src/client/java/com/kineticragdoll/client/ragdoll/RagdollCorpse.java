@@ -168,6 +168,30 @@ public final class RagdollCorpse {
 		}
 	}
 
+	public void ensureWallPinArrow(
+		RigidBodyPart target,
+		Vector3f worldHitPos,
+		Vector3f worldFlightDir,
+		StuckArrowAttachment.ArrowKind kind
+	) {
+		if (target == null) {
+			return;
+		}
+		for (int i = this.stuckArrows.size() - 1; i >= 0; i--) {
+			StuckArrowAttachment att = this.stuckArrows.get(i);
+			if (att.attachedPart == target) {
+				Vector3f posW = target.rot.transform(att.localOffset, new Vector3f()).add(target.pos);
+				if (posW.distanceSquared(worldHitPos) < 0.35f * 0.35f) {
+					att.wallPinArrow = true;
+					return;
+				}
+			}
+		}
+		StuckArrowAttachment pinArrow = new StuckArrowAttachment(target, worldHitPos, worldFlightDir, kind);
+		pinArrow.wallPinArrow = true;
+		this.stuckArrows.add(pinArrow);
+	}
+
 	public List<StuckArrowAttachment> getStuckArrows() {
 		return this.stuckArrows;
 	}
@@ -292,6 +316,21 @@ public final class RagdollCorpse {
 			return;
 		}
 
+		if (cfg.bloodMistEnabled && this.simulation.isActiveStaggering()) {
+			this.bleedDripTimer += dt;
+			if (this.bleedDripTimer >= 0.16f) {
+				this.bleedDripTimer = 0.0f;
+				BloodParticleEffects.spawnBleedDrip(level, this.bloodProfile, torso.pos);
+			}
+		} else if (cfg.bloodMistEnabled && this.simulation.isWallPinLocked()
+			&& this.simulation.getAgeSeconds() < cfg.bloodBleedDurationSeconds + 1.5f) {
+			this.bleedDripTimer += dt;
+			if (this.bleedDripTimer >= 0.28f) {
+				this.bleedDripTimer = 0.0f;
+				BloodParticleEffects.spawnBleedDrip(level, this.bloodProfile, torso.pos);
+			}
+		}
+
 		if (!cfg.bloodPoolEnabled) {
 			return;
 		}
@@ -404,8 +443,9 @@ public final class RagdollCorpse {
 			return;
 		}
 		float sinkY = computeSinkY(cfg);
+		RagdollSimulation.WallPinConstraint wallPin = this.simulation.getWallPin();
 		for (int i = 0; i < this.stuckArrows.size(); i++) {
-			this.stuckArrows.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, sinkY);
+			this.stuckArrows.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, sinkY, wallPin);
 		}
 	}
 
