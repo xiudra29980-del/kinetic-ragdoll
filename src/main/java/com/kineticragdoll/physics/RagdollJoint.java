@@ -54,6 +54,7 @@ public final class RagdollJoint {
 	private final Quaternionf qSwing = new Quaternionf();
 	private final Quaternionf qTargetWorld = new Quaternionf();
 	private final Quaternionf qCorr = new Quaternionf();
+	private final float[] ellipseOut = new float[2];
 
 	public RagdollJoint(
 		RigidBodyPart parent,
@@ -263,9 +264,9 @@ public final class RagdollJoint {
 			float ellip = (sx / limX) * (sx / limX) + (sz / limZ) * (sz / limZ);
 			if (ellip > 1.0f) {
 				swingViolated = true;
-				float scale = 1.0f / (float) Math.sqrt(ellip);
-				sx *= scale;
-				sz *= scale;
+				projectOntoEllipse(sx, sz, limX, limZ, this.ellipseOut);
+				sx = this.ellipseOut[0];
+				sz = this.ellipseOut[1];
 			}
 		}
 
@@ -377,6 +378,62 @@ public final class RagdollJoint {
 		this.parent.angVel.x += relX * dampFraction * wParentShare;
 		this.parent.angVel.y += relY * dampFraction * wParentShare;
 		this.parent.angVel.z += relZ * dampFraction * wParentShare;
+	}
+
+	/**
+	 * Projects an exterior swing pair (sx, sz) onto the nearest point on the asymmetric ellipse
+	 * (x / limX)^2 + (z / limZ)^2 = 1 via monotone Newton iteration on the Lagrange multiplier.
+	 * Unlike radial scaling toward the origin, nearest-point projection on elongated anatomical
+	 * cones (e.g. hip flexion vs adduction) corrects only the violated axis without snapping
+	 * the orthogonal axis and injecting explosive angular velocity.
+	 */
+	private static void projectOntoEllipse(float sx, float sz, float limX, float limZ, float[] out) {
+		float signX = sx >= 0.0f ? 1.0f : -1.0f;
+		float signZ = sz >= 0.0f ? 1.0f : -1.0f;
+		float px = Math.abs(sx);
+		float pz = Math.abs(sz);
+		float a = Math.max(limX, 0.02f);
+		float b = Math.max(limZ, 0.02f);
+
+		if (px < 1e-6f) {
+			out[0] = 0.0f;
+			out[1] = signZ * Math.min(pz, b);
+			return;
+		}
+		if (pz < 1e-6f) {
+			out[0] = signX * Math.min(px, a);
+			out[1] = 0.0f;
+			return;
+		}
+
+		float a2 = a * a;
+		float b2 = b * b;
+		float t = Math.max(0.0f, Math.max(a * px - a2, b * pz - b2));
+		for (int iter = 0; iter < 6; iter++) {
+			float da = t + a2;
+			float db = t + b2;
+			float rx = (a * px) / da;
+			float rz = (b * pz) / db;
+			float g = rx * rx + rz * rz - 1.0f;
+			if (Math.abs(g) < 1e-6f) {
+				break;
+			}
+			float dg = -2.0f * ((rx * rx) / da + (rz * rz) / db);
+			if (dg > -1e-12f) {
+				break;
+			}
+			t = Math.max(0.0f, t - g / dg);
+		}
+		float cx = (a2 * px) / (t + a2);
+		float cz = (b2 * pz) / (t + b2);
+		float check = (cx / a) * (cx / a) + (cz / b) * (cz / b);
+		if (check > 1.0001f) {
+			float s = 1.0f / (float) Math.sqrt(check);
+			cx *= s;
+			cz *= s;
+		}
+		out[0] = signX * cx;
+		out[1] = signZ * cz;
 	}
 
 	private static float clamp(float v, float min, float max) {

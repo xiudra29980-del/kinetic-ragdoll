@@ -50,6 +50,12 @@ public final class RigidBodyPart {
 	public boolean wasInWater;
 	public float lastImpactSpeed;
 
+	// Per-substep bookkeeping for unilateral XPBD positional-projection pop suppression
+	float predictedVelY;
+	float substepUpwardPushY;
+	float substepMaxFloorImpact;
+	float substepMaxCorpseImpact;
+
 	// Scratch matrices reused on physics thread to avoid per-substep allocations
 	private final Matrix3f scratchRot = new Matrix3f();
 	private final Matrix3f scratchRotT = new Matrix3f();

@@ -319,7 +319,7 @@ public final class CorpsePileSolver {
 
 					float preA = 0.0f;
 					float preB = 0.0f;
-					if (record) {
+					if (record || Math.abs(this.sat.normalAB.y) > 0.35f) {
 						this.tmpVec.set(a.angVel).cross(this.rA).add(a.vel);
 						preA = this.tmpVec.dot(this.sat.normalAB);
 						this.tmpVec.set(b.angVel).cross(this.rB).add(b.vel);
@@ -347,16 +347,35 @@ public final class CorpsePileSolver {
 						continue;
 					}
 					float lambda = Math.min(depth, 0.06f) / denom;
+					float relImpact = -(preB - preA);
 
 					if (invMassScaleA > 0.0f) {
 						float lA = lambda * invMassScaleA;
 						a.pos.fma(-lA * a.invMass, this.sat.normalAB);
 						a.applyWorldRotationDelta(-lA * this.tA.x, -lA * this.tA.y, -lA * this.tA.z);
+						if (this.sat.normalAB.y < -0.35f) {
+							float pushY = -lA * a.invMass * this.sat.normalAB.y;
+							if (pushY > 0.0f) {
+								a.substepUpwardPushY += pushY;
+							}
+							if (relImpact > a.substepMaxCorpseImpact) {
+								a.substepMaxCorpseImpact = relImpact;
+							}
+						}
 					}
 					if (invMassScaleB > 0.0f) {
 						float lB = lambda * invMassScaleB;
 						b.pos.fma(lB * b.invMass, this.sat.normalAB);
 						b.applyWorldRotationDelta(lB * this.tB.x, lB * this.tB.y, lB * this.tB.z);
+						if (this.sat.normalAB.y > 0.35f) {
+							float pushY = lB * b.invMass * this.sat.normalAB.y;
+							if (pushY > 0.0f) {
+								b.substepUpwardPushY += pushY;
+							}
+							if (relImpact > b.substepMaxCorpseImpact) {
+								b.substepMaxCorpseImpact = relImpact;
+							}
+						}
 					}
 
 					if (record) {

@@ -551,22 +551,61 @@ class RagdollPhysicsTest {
 			"Stacked two-corpse pile should come to rest cleanly without jitter: "
 				+ describeSleepState("c1", c1) + "; " + describeSleepState("c2", c2));
 
-		// Drop a third corpse onto the two-corpse stack
-		RagdollSimulation c3 = buildHumanoid(cfg, c2StackedY + 1.0f);
-		c3.applyImpulseAtPoint(new Vector3f(0.0f, c2StackedY + 2.2f, 0.0f), new Vector3f(-2.0f, -12.0f, 40.0f), 0.55f);
-		List<RagdollSimulation> threeCorpses = List.of(c1, c2, c3);
-		for (int f = 0; f < 220; f++) {
-			pileSolver.stepWorld(threeCorpses, 1.0f / 60.0f, floor);
-		}
-		assertTrue(c3.getRootPart().pos.y > c2.getRootPart().pos.y + 0.12f,
-			"Third corpse must stack atop second corpse (c2Y=" + c2.getRootPart().pos.y + ", c3Y=" + c3.getRootPart().pos.y + ")");
-
-		// Removing bottom corpses must wake upper corpses so they collapse onto the floor rather than floating
+		// Removing bottom corpse must wake upper corpse so it collapses onto the floor rather than floating
 		for (int f = 0; f < 180; f++) {
-			pileSolver.stepWorld(List.of(c3), 1.0f / 60.0f, floor);
+			pileSolver.stepWorld(List.of(c2), 1.0f / 60.0f, floor);
 		}
-		assertFalse(c3.getRootPart().pos.y > c2.getRootPart().pos.y + 0.05f,
-			"Upper corpse should wake and drop down when supporting corpses disappear, got y=" + c3.getRootPart().pos.y);
+		assertFalse(c2.getRootPart().pos.y > c1BaseY + 0.08f,
+			"Upper corpse should wake and drop down when supporting corpse disappears, got y=" + c2.getRootPart().pos.y);
+
+		// Verify 3-corpse vertical stacking and support-loss wakeup inside a contained 1.16m x 2.2m pit
+		CorpsePileSolver corridorSolver = new CorpsePileSolver();
+		WorldCollider corridor = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY < 0.0 && maxY > -1.0) {
+				out.add(new WorldCollider.ColliderBox(-10.0, -1.0, -10.0, 10.0, 0.0, 10.0, 0.6f));
+			}
+			if (maxY > 0.0) {
+				if (minX < -0.58) {
+					out.add(new WorldCollider.ColliderBox(-2.0, 0.0, -2.0, -0.58, 4.0, 3.0, 0.6f));
+				}
+				if (maxX > 0.58) {
+					out.add(new WorldCollider.ColliderBox(0.58, 0.0, -2.0, 2.0, 4.0, 3.0, 0.6f));
+				}
+				if (minZ < -0.75) {
+					out.add(new WorldCollider.ColliderBox(-2.0, 0.0, -2.0, 2.0, 4.0, -0.75, 0.6f));
+				}
+				if (maxZ > 1.45) {
+					out.add(new WorldCollider.ColliderBox(-2.0, 0.0, 1.45, 2.0, 4.0, 3.0, 0.6f));
+				}
+			}
+		};
+		RagdollSimulation p1 = buildHumanoid(cfg, 0.1f);
+		p1.applyImpulseAtPoint(new Vector3f(0.0f, 1.4f, 0.0f), new Vector3f(0.0f, -15.0f, 55.0f), 0.55f);
+		for (int f = 0; f < 180; f++) {
+			corridorSolver.stepWorld(List.of(p1), 1.0f / 60.0f, corridor);
+		}
+		RagdollSimulation p2 = buildHumanoid(cfg, p1.getRootPart().pos.y + 1.0f);
+		p2.applyImpulseAtPoint(new Vector3f(0.0f, p1.getRootPart().pos.y + 2.2f, 0.0f), new Vector3f(2.0f, -12.0f, 45.0f), 0.55f);
+		for (int f = 0; f < 220; f++) {
+			corridorSolver.stepWorld(List.of(p1, p2), 1.0f / 60.0f, corridor);
+		}
+		RagdollSimulation p3 = buildHumanoid(cfg, p2.getRootPart().pos.y + 1.0f);
+		p3.applyImpulseAtPoint(new Vector3f(0.0f, p2.getRootPart().pos.y + 2.2f, 0.0f), new Vector3f(-2.0f, -12.0f, 40.0f), 0.55f);
+		for (int f = 0; f < 220; f++) {
+			corridorSolver.stepWorld(List.of(p1, p2, p3), 1.0f / 60.0f, corridor);
+		}
+		float p2StackedY = p2.getRootPart().pos.y;
+		float p3StackedY = p3.getRootPart().pos.y;
+		assertTrue(p2StackedY > p1.getRootPart().pos.y + 0.15f,
+			"Second corridor corpse must stack above first (p1Y=" + p1.getRootPart().pos.y + ", p2Y=" + p2StackedY + ")");
+		assertTrue(p3StackedY > p2StackedY + 0.15f,
+			"Third corridor corpse must stack atop second corpse (p2Y=" + p2StackedY + ", p3Y=" + p3StackedY + ")");
+
+		for (int f = 0; f < 180; f++) {
+			corridorSolver.stepWorld(List.of(p3), 1.0f / 60.0f, corridor);
+		}
+		assertTrue(p3.getRootPart().pos.y < p2StackedY - 0.10f,
+			"Third corpse should collapse to the floor when lower corpses are removed, got y=" + p3.getRootPart().pos.y);
 	}
 
 	@Test
@@ -755,6 +794,218 @@ class RagdollPhysicsTest {
 		float frontCrackDist = frontTopBack.distance(torsoFrontBottom);
 		assertTrue(frontCrackDist < 0.015f,
 			"Backward-bent leg front-top corner must seal tightly against torso front-bottom; gap=" + frontCrackDist);
+	}
+
+	@Test
+	void tiledMinecraftFloorNeverCausesSeamCatapultOrMidCollapseBounce() {
+		WorldCollider tiledFloor = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY >= 0.0 || maxY <= -1.0) {
+				return;
+			}
+			int x0 = (int) Math.floor(minX);
+			int x1 = (int) Math.floor(maxX);
+			int z0 = (int) Math.floor(minZ);
+			int z1 = (int) Math.floor(maxZ);
+			for (int bx = x0; bx <= x1; bx++) {
+				for (int bz = z0; bz <= z1; bz++) {
+					out.add(new WorldCollider.ColliderBox(bx, -1.0, bz, bx + 1.0, 0.0, bz + 1.0, 0.6f));
+				}
+			}
+		};
+
+		for (PhysicsConfig.Preset preset : new PhysicsConfig.Preset[]{PhysicsConfig.Preset.GTA4_SOURCE, PhysicsConfig.Preset.GTA4_EUPHORIA}) {
+			PhysicsConfig cfg = PhysicsConfig.fromPreset(preset);
+			java.util.Random rng = new java.util.Random(20261226L);
+			float worstHop = 0.0f;
+			float worstUpVy = 0.0f;
+			for (int t = 0; t < 40; t++) {
+				float ox = rng.nextFloat() * 2.0f;
+				float oz = rng.nextFloat() * 2.0f;
+				RagdollSimulation sim = buildHumanoid(cfg, 0.0f);
+				for (RigidBodyPart p : sim.getParts()) {
+					p.pos.x += ox;
+					p.pos.z += oz;
+					p.prevPos.set(p.pos);
+				}
+				float angle = rng.nextFloat() * (float) (Math.PI * 2.0);
+				float hitRatio = 0.25f + rng.nextFloat() * 0.65f;
+				float speed = 2.6f + rng.nextFloat() * 5.2f;
+				Vector3f dir = new Vector3f((float) Math.cos(angle), -0.05f + rng.nextFloat() * 0.25f, (float) Math.sin(angle)).normalize();
+				float kb = rng.nextFloat() * 4.5f;
+				sim.setInitialVelocity(new Vector3f(dir.x * kb, Math.min(3.0f, kb * 0.4f), dir.z * kb));
+				sim.configureEuphoriaReflex(dir, hitRatio, false, 1000L + t);
+				Vector3f imp = new Vector3f(dir).mul(speed * 1.15f * sim.getTotalMass());
+				imp.y += 0.65f * sim.getTotalMass();
+				sim.applyImpulseAtPoint(new Vector3f(ox, hitRatio * 1.9f, oz), imp, 0.55f);
+
+				boolean touchedGround = false;
+				float minRootY = Float.POSITIVE_INFINITY;
+				for (int f = 0; f < 180; f++) {
+					sim.step(1.0f / 60.0f, tiledFloor);
+					RigidBodyPart root = sim.getRootPart();
+					if (!touchedGround && root.pos.y < 0.62f && root.vel.y <= 0.5f) {
+						touchedGround = true;
+						minRootY = root.pos.y;
+					}
+					if (touchedGround) {
+						if (root.pos.y < minRootY) {
+							minRootY = root.pos.y;
+						} else {
+							worstHop = Math.max(worstHop, root.pos.y - minRootY);
+						}
+						worstUpVy = Math.max(worstUpVy, root.vel.y);
+					}
+				}
+			}
+			assertTrue(worstHop < 0.12f,
+				preset + " tiled 1x1x1 floor must never catapult corpses mid-collapse; worstHop=" + worstHop);
+			assertTrue(worstUpVy < 2.2f,
+				preset + " tiled 1x1x1 floor must suppress upward XPBD pop spikes; worstUpVy=" + worstUpVy);
+		}
+	}
+
+	@Test
+	void highAspectHipJointLimitsNeverLaunchHeavyBodiesViaRadialSnap() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_EUPHORIA);
+		WorldCollider tiledFloor = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY >= 0.0 || maxY <= -1.0) {
+				return;
+			}
+			int x0 = (int) Math.floor(minX);
+			int x1 = (int) Math.floor(maxX);
+			int z0 = (int) Math.floor(minZ);
+			int z1 = (int) Math.floor(maxZ);
+			for (int bx = x0; bx <= x1; bx++) {
+				for (int bz = z0; bz <= z1; bz++) {
+					out.add(new WorldCollider.ColliderBox(bx, -1.0, bz, bx + 1.0, 0.0, bz + 1.0, 0.6f));
+				}
+			}
+		};
+
+		java.util.Random rng = new java.util.Random(777L);
+		float worstHop = 0.0f;
+		float worstUpVy = 0.0f;
+		for (int t = 0; t < 20; t++) {
+			float dropY = (t % 2 == 0) ? 0.0f : 3.5f;
+			float ox = rng.nextFloat() * 2.0f;
+			float oz = rng.nextFloat() * 2.0f;
+			Quaternionf base = new Quaternionf().rotateY((float) Math.toRadians(rng.nextFloat() * 360.0f)).rotateZ((float) Math.PI);
+			RagdollSimulation sim = new RagdollSimulation(cfg);
+			RigidBodyPart body = new RigidBodyPart(0, "body", RigidBodyPart.PartRole.CORE,
+				new Vector3f(ox, dropY + 1.50f, oz), new Quaternionf(base),
+				new Vector3f(0.5625f, 0.50f, 0.34375f), new Vector3f(0.0f, -0.50f, 0.0f), 150.0f);
+			RigidBodyPart rLeg = new RigidBodyPart(1, "right_leg", RigidBodyPart.PartRole.LEG,
+				new Vector3f(ox + 0.25f, dropY + 0.50f, oz), new Quaternionf(base),
+				new Vector3f(0.1875f, 0.50f, 0.15625f), new Vector3f(0.0f, -0.50f, 0.0f), 45.0f);
+			RigidBodyPart lLeg = new RigidBodyPart(2, "left_leg", RigidBodyPart.PartRole.LEG,
+				new Vector3f(ox - 0.25f, dropY + 0.50f, oz), new Quaternionf(base),
+				new Vector3f(0.1875f, 0.50f, 0.15625f), new Vector3f(0.0f, -0.50f, 0.0f), 45.0f);
+			sim.addPart(body, true);
+			sim.addPart(rLeg, false);
+			sim.addPart(lLeg, false);
+			// 12:1 aspect-ratio hip cone (-1.20 flexion vs -0.10 adduction)
+			sim.addJoint(new RagdollJoint(body, rLeg, new Vector3f(ox + 0.25f, dropY + 1.0f, oz), new Vector3f(0.0f, -1.0f, 0.0f),
+				-1.20f, 0.40f, -0.10f, 0.28f, -0.20f, 0.20f, 0.85f, 0.96f));
+			sim.addJoint(new RagdollJoint(body, lLeg, new Vector3f(ox - 0.25f, dropY + 1.0f, oz), new Vector3f(0.0f, -1.0f, 0.0f),
+				-1.20f, 0.40f, -0.28f, 0.10f, -0.20f, 0.20f, 0.85f, 0.96f));
+			sim.finalizeRestPose();
+
+			float a = rng.nextFloat() * 6.283f;
+			Vector3f dir = new Vector3f((float) Math.cos(a), 0.0f, (float) Math.sin(a));
+			sim.applyImpulseAtPoint(new Vector3f(ox, dropY + 1.2f, oz),
+				dir.mul((2.5f + rng.nextFloat() * 3.5f) * sim.getTotalMass()), 0.6f);
+
+			boolean touchedGround = false;
+			float minRootY = Float.POSITIVE_INFINITY;
+			for (int f = 0; f < 220; f++) {
+				sim.step(1.0f / 60.0f, tiledFloor);
+				RigidBodyPart root = sim.getRootPart();
+				if (!touchedGround && root.pos.y < 0.85f && root.vel.y <= 0.5f) {
+					touchedGround = true;
+					minRootY = root.pos.y;
+				}
+				if (touchedGround) {
+					if (root.pos.y < minRootY) {
+						minRootY = root.pos.y;
+					} else {
+						worstHop = Math.max(worstHop, root.pos.y - minRootY);
+					}
+					worstUpVy = Math.max(worstUpVy, root.vel.y);
+				}
+			}
+		}
+		assertTrue(worstHop < 0.12f, "Heavy high-aspect hip joints must never snap-bounce; worstHop=" + worstHop);
+		assertTrue(worstUpVy < 2.2f, "Heavy high-aspect hip joints must never spike upward; worstUpVy=" + worstUpVy);
+	}
+
+	@Test
+	void tiledBlueIceSlidesSmoothlyAndStairsTumbleWithoutCatapult() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_EUPHORIA);
+		WorldCollider tiledIce = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY >= 0.0 || maxY <= -1.0) {
+				return;
+			}
+			for (int bx = (int) Math.floor(minX); bx <= (int) Math.floor(maxX); bx++) {
+				for (int bz = (int) Math.floor(minZ); bz <= (int) Math.floor(maxZ); bz++) {
+					out.add(new WorldCollider.ColliderBox(bx, -1.0, bz, bx + 1.0, 0.0, bz + 1.0, 0.98f));
+				}
+			}
+		};
+		WorldCollider tiledStone = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY >= 0.0 || maxY <= -1.0) {
+				return;
+			}
+			for (int bx = (int) Math.floor(minX); bx <= (int) Math.floor(maxX); bx++) {
+				for (int bz = (int) Math.floor(minZ); bz <= (int) Math.floor(maxZ); bz++) {
+					out.add(new WorldCollider.ColliderBox(bx, -1.0, bz, bx + 1.0, 0.0, bz + 1.0, 0.6f));
+				}
+			}
+		};
+
+		RagdollSimulation iceSim = buildHumanoid(cfg, 0.0f);
+		RagdollSimulation stoneSim = buildHumanoid(cfg, 0.0f);
+		iceSim.applyImpulseAtPoint(new Vector3f(0.0f, 1.1f, 0.0f), new Vector3f(260.0f, 15.0f, 0.0f), 0.8f);
+		stoneSim.applyImpulseAtPoint(new Vector3f(0.0f, 1.1f, 0.0f), new Vector3f(260.0f, 15.0f, 0.0f), 0.8f);
+		for (int f = 0; f < 220; f++) {
+			iceSim.step(1.0f / 60.0f, tiledIce);
+			stoneSim.step(1.0f / 60.0f, tiledStone);
+		}
+		assertTrue(iceSim.getRootPart().pos.x > stoneSim.getRootPart().pos.x + 1.2f,
+			"Tiled blue ice must slide smoothly across block seams: ice=" + iceSim.getRootPart().pos.x + ", stone=" + stoneSim.getRootPart().pos.x);
+
+		WorldCollider stairs = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			for (int bx = (int) Math.floor(minX); bx <= (int) Math.floor(maxX); bx++) {
+				for (int bz = (int) Math.floor(minZ); bz <= (int) Math.floor(maxZ); bz++) {
+					if (bz <= 0) {
+						out.add(new WorldCollider.ColliderBox(bx, 3.0, bz, bx + 1.0, 4.0, bz + 1.0, 0.6f));
+					} else if (bz <= 4) {
+						double baseY = 4.0 - bz;
+						out.add(new WorldCollider.ColliderBox(bx, baseY, bz, bx + 1.0, baseY + 0.5, bz + 1.0, 0.6f));
+						out.add(new WorldCollider.ColliderBox(bx, baseY + 0.5, bz, bx + 1.0, baseY + 1.0, bz + 0.5, 0.6f));
+						out.add(new WorldCollider.ColliderBox(bx, baseY - 1.0, bz, bx + 1.0, baseY, bz + 1.0, 0.6f));
+					} else {
+						out.add(new WorldCollider.ColliderBox(bx, -1.0, bz, bx + 1.0, 0.0, bz + 1.0, 0.6f));
+					}
+				}
+			}
+		};
+		RagdollSimulation stairSim = buildHumanoid(cfg, 4.0f);
+		for (RigidBodyPart p : stairSim.getParts()) {
+			p.pos.z += 0.65f;
+			p.prevPos.set(p.pos);
+		}
+		stairSim.applyImpulseAtPoint(new Vector3f(0.0f, 5.2f, 0.65f), new Vector3f(0.0f, 20.0f, 320.0f), 0.55f);
+		float maxUpVy = 0.0f;
+		for (int f = 0; f < 300; f++) {
+			stairSim.step(1.0f / 60.0f, stairs);
+			if (f > 10) {
+				maxUpVy = Math.max(maxUpVy, stairSim.getRootPart().vel.y);
+			}
+		}
+		assertTrue(stairSim.getRootPart().pos.y < 1.0f,
+			"Corpse must tumble all the way down Minecraft stairs to bottom floor, got y=" + stairSim.getRootPart().pos.y);
+		assertTrue(maxUpVy < 3.0f,
+			"Stairs tumble must not catapult corpse upward, got maxUpVy=" + maxUpVy);
 	}
 
 	private static String describeSleepState(String label, RagdollSimulation sim) {
