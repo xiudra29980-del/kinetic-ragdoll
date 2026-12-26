@@ -36,14 +36,16 @@ public class MinecraftClientMixin {
 		}
 		HitResult.Type type = this.hitResult.getType();
 		if (type == HitResult.Type.ENTITY) {
-			if (this.hitResult instanceof EntityHitResult ehr
-				&& ehr.getEntity() instanceof LivingEntity target
-				&& target.isAlive()) {
-				RagdollManager.getInstance().recordLocalPlayerAttack(this.player, target, ehr.getLocation());
+			if (this.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof LivingEntity target) {
+				if (target.isAlive() && !RagdollManager.getInstance().hasCorpseForEntity(target.getId())) {
+					RagdollManager.getInstance().recordLocalPlayerAttack(this.player, target, ehr.getLocation());
+					return;
+				}
+			} else {
+				return;
 			}
-			return;
 		}
-		double reach = 3.5;
+		double reach = Math.max(4.2, this.player.entityInteractionRange());
 		if (type == HitResult.Type.BLOCK) {
 			double blockDist = this.player.getEyePosition().distanceTo(this.hitResult.getLocation());
 			reach = Math.min(reach, blockDist);

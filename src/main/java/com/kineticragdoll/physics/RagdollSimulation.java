@@ -35,6 +35,177 @@ public final class RagdollSimulation {
 	private float maxCoreImpactSpeed;
 	private float maxLimbImpactSpeed;
 	private final Vector3f maxLimbImpactPos = new Vector3f();
+
+	/**
+	 * GTA IV Euphoria-inspired dying active ragdoll controller:
+	 * momentarily fights gravity, stumbles backward 1-3 steps, clutches the actual
+	 * wound coordinate with the nearer arm, then smoothly decays into a limp collapse.
+	 */
+	public static final class ActiveStaggerState {
+		final RigidBodyPart body;
+		final RigidBodyPart head;
+		final RigidBodyPart leftLeg;
+		final RigidBodyPart rightLeg;
+		final RigidBodyPart clutchArm;
+		final RigidBodyPart freeArm;
+		final RagdollJoint headJoint;
+		final RagdollJoint leftLegJoint;
+		final RagdollJoint rightLegJoint;
+		final RagdollJoint clutchArmJoint;
+		final RagdollJoint freeArmJoint;
+
+		final Vector3f rootUpLocal = new Vector3f(0.0f, 1.0f, 0.0f);
+		final Vector3f staggerDirXZ = new Vector3f(0.0f, 0.0f, 1.0f);
+		final Vector3f woundLocalOnBody = new Vector3f();
+		final float clutchSign;
+		final float freeSign;
+		final float woundHeightNorm;
+		final float clutchArmRestPitch;
+		final float freeArmRestPitch;
+		final float leftLegRestPitch;
+		final float rightLegRestPitch;
+		final float standComY;
+		final float duration;
+		final float baseShuffleSpeed;
+		final float swaySign;
+		final Matrix3f scratchMat = new Matrix3f();
+
+		float elapsed;
+		float stamina = 1.0f;
+		float stepPhase;
+
+		ActiveStaggerState(
+			RigidBodyPart body,
+			RigidBodyPart head,
+			RigidBodyPart leftLeg,
+			RigidBodyPart rightLeg,
+			RigidBodyPart clutchArm,
+			RigidBodyPart freeArm,
+			RagdollJoint headJoint,
+			RagdollJoint leftLegJoint,
+			RagdollJoint rightLegJoint,
+			RagdollJoint clutchArmJoint,
+			RagdollJoint freeArmJoint,
+			Vector3f staggerDirXZ,
+			Vector3f hitPointWorld,
+			float woundHeightNorm,
+			float duration,
+			long seed
+		) {
+			this.body = body;
+			this.head = head;
+			this.leftLeg = leftLeg;
+			this.rightLeg = rightLeg;
+			this.clutchArm = clutchArm;
+			this.freeArm = freeArm;
+			this.headJoint = headJoint;
+			this.leftLegJoint = leftLegJoint;
+			this.rightLegJoint = rightLegJoint;
+			this.clutchArmJoint = clutchArmJoint;
+			this.freeArmJoint = freeArmJoint;
+			this.staggerDirXZ.set(staggerDirXZ);
+			this.body.rot.transformInverse(new Vector3f(0.0f, 1.0f, 0.0f), this.rootUpLocal).normalize();
+			this.body.rot.transformInverse(new Vector3f(hitPointWorld).sub(this.body.pos), this.woundLocalOnBody);
+			boolean clutchLeft = clutchArm.name.toLowerCase(java.util.Locale.ROOT).contains("left");
+			this.clutchSign = clutchLeft ? -1.0f : 1.0f;
+			this.freeSign = -this.clutchSign;
+			this.woundHeightNorm = Math.max(0.0f, Math.min(1.0f, woundHeightNorm));
+			this.clutchArmRestPitch = extractRestPitchX(clutchArmJoint, -1.65f, 0.50f);
+			this.freeArmRestPitch = extractRestPitchX(freeArmJoint, -1.65f, 0.50f);
+			this.leftLegRestPitch = extractRestPitchX(leftLegJoint, -1.10f, 0.85f);
+			this.rightLegRestPitch = extractRestPitchX(rightLegJoint, -1.10f, 0.85f);
+			this.standComY = body.pos.y;
+			this.duration = Math.max(0.45f, duration);
+			Random rng = new Random(seed);
+			this.baseShuffleSpeed = 1.15f + rng.nextFloat() * 0.55f;
+			this.swaySign = rng.nextBoolean() ? 1.0f : -1.0f;
+			this.stepPhase = rng.nextFloat() * (float) (Math.PI * 0.6);
+		}
+
+		private static float extractRestPitchX(RagdollJoint joint, float minRad, float maxRad) {
+			if (joint == null) {
+				return 0.0f;
+			}
+			Quaternionf r = joint.restRelRot;
+			float sign = r.w < 0.0f ? -1.0f : 1.0f;
+			float angle = 2.0f * (float) Math.atan2(r.x * sign, Math.max(r.w * sign, 1e-6f));
+			return Math.max(minRad, Math.min(maxRad, angle));
+		}
+	}
+
+	/**
+	 * Half-Life 2 crossbow-style wall pin constraint:
+	 * guides the arrow-struck limb rapidly back to a nearby vertical wall face,
+	 * locks it with a stiff XPBD positional pin so the rest of the ragdoll dangles naturally,
+	 * and drops immediately if the supporting wall block is mined or blasted away.
+	 */
+	public static final class WallPinConstraint {
+		public final RigidBodyPart part;
+		public final Vector3f anchorLocal = new Vector3f();
+		public final Vector3f worldPinPos = new Vector3f();
+		public final Vector3f wallSurfacePos = new Vector3f();
+		public final Vector3f wallNormal = new Vector3f();
+		public final Vector3f arrowDirWorld = new Vector3f();
+		public final WorldCollider.ColliderBox wallBlockBox;
+
+		boolean locked;
+		boolean pendingLockEvent;
+		float flightElapsed;
+		int meleeHitsRemaining = 2;
+
+		final Vector3f r = new Vector3f();
+		final Vector3f pWorld = new Vector3f();
+		final Vector3f diff = new Vector3f();
+		final Vector3f n = new Vector3f();
+		final Vector3f c = new Vector3f();
+		final Vector3f tmp = new Vector3f();
+		final Matrix3f invI = new Matrix3f();
+
+		WallPinConstraint(
+			RigidBodyPart part,
+			Vector3f hitPointWorld,
+			Vector3f worldPinPos,
+			Vector3f wallSurfacePos,
+			Vector3f wallNormal,
+			Vector3f arrowDirWorld,
+			WorldCollider.ColliderBox wallBlockBox
+		) {
+			this.part = part;
+			Vector3f rel = new Vector3f(hitPointWorld).sub(part.pos);
+			part.rot.transformInverse(rel, this.anchorLocal);
+			this.anchorLocal.x = Math.max(-part.halfExtents.x * 0.78f, Math.min(part.halfExtents.x * 0.78f, this.anchorLocal.x));
+			this.anchorLocal.y = Math.max(-part.halfExtents.y * 0.78f, Math.min(part.halfExtents.y * 0.78f, this.anchorLocal.y));
+			this.anchorLocal.z = Math.max(-part.halfExtents.z * 0.78f, Math.min(part.halfExtents.z * 0.78f, this.anchorLocal.z));
+			this.worldPinPos.set(worldPinPos);
+			this.wallSurfacePos.set(wallSurfacePos);
+			this.wallNormal.set(wallNormal).normalize();
+			this.arrowDirWorld.set(arrowDirWorld).normalize();
+			this.wallBlockBox = wallBlockBox;
+		}
+
+		public boolean isLocked() {
+			return this.locked;
+		}
+
+		public Vector3f getWorldPinPos() {
+			return this.worldPinPos;
+		}
+
+		public Vector3f getWallSurfacePos() {
+			return this.wallSurfacePos;
+		}
+
+		public Vector3f getWallNormal() {
+			return this.wallNormal;
+		}
+
+		public Vector3f getArrowDirWorld() {
+			return this.arrowDirWorld;
+		}
+	}
+
+	private ActiveStaggerState activeStagger;
+	private WallPinConstraint wallPin;
 	private float waterBuoyancyScale = 1.85f;
 	private boolean inWaterThisStep;
 	private float maxWaterSplashSpeed;
@@ -54,6 +225,229 @@ public final class RagdollSimulation {
 
 	public boolean isInWater() {
 		return this.inWaterThisStep;
+	}
+
+	public boolean isActiveStaggering() {
+		return this.activeStagger != null;
+	}
+
+	public float getActiveStaggerStamina() {
+		return this.activeStagger != null ? this.activeStagger.stamina : 0.0f;
+	}
+
+	public void cancelActiveStagger() {
+		this.activeStagger = null;
+	}
+
+	public boolean isPinnedToWall() {
+		return this.wallPin != null;
+	}
+
+	public boolean isWallPinLocked() {
+		return this.wallPin != null && this.wallPin.locked;
+	}
+
+	public WallPinConstraint getWallPin() {
+		return this.wallPin;
+	}
+
+	public void unpinFromWall() {
+		if (this.wallPin != null) {
+			this.wallPin = null;
+			wakeUp();
+		}
+	}
+
+	/**
+	 * Called when the player strikes a wall-pinned corpse: first strike rattles it dramatically
+	 * on the arrow; subsequent strikes rip it free from the wall.
+	 */
+	public boolean damageWallPinAndCheckReleased() {
+		if (this.wallPin == null) {
+			return false;
+		}
+		this.wallPin.meleeHitsRemaining--;
+		if (this.wallPin.meleeHitsRemaining <= 0) {
+			unpinFromWall();
+			return true;
+		}
+		wakeUp();
+		return false;
+	}
+
+	public boolean consumeWallPinLockEvent(Vector3f outWallSurfacePos, Vector3f outWallNormal) {
+		if (this.wallPin != null && this.wallPin.pendingLockEvent) {
+			this.wallPin.pendingLockEvent = false;
+			if (outWallSurfacePos != null) {
+				outWallSurfacePos.set(this.wallPin.wallSurfacePos);
+			}
+			if (outWallNormal != null) {
+				outWallNormal.set(this.wallPin.wallNormal);
+			}
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Arms an HL2-style arrow wall pin on {@code part}, pulling it rapidly back onto {@code worldPinPos}
+	 * and locking it into an XPBD hanging anchor once it hits the wall face.
+	 */
+	public boolean armWallPin(
+		RigidBodyPart part,
+		Vector3f hitPointWorld,
+		Vector3f worldPinPos,
+		Vector3f wallSurfacePos,
+		Vector3f wallNormal,
+		Vector3f arrowDirWorld,
+		WorldCollider.ColliderBox wallBlockBox
+	) {
+		if (part == null || hitPointWorld == null || worldPinPos == null || wallNormal == null || arrowDirWorld == null) {
+			return false;
+		}
+		if (wallNormal.lengthSquared() < 1e-4f || arrowDirWorld.lengthSquared() < 1e-4f) {
+			return false;
+		}
+		cancelActiveStagger();
+		this.wallPin = new WallPinConstraint(
+			part,
+			hitPointWorld,
+			worldPinPos,
+			wallSurfacePos != null ? wallSurfacePos : worldPinPos,
+			wallNormal,
+			arrowDirWorld,
+			wallBlockBox
+		);
+		Vector3f curAnchor = part.rot.transform(this.wallPin.anchorLocal, new Vector3f()).add(part.pos);
+		if (curAnchor.distance(worldPinPos) <= 0.28f) {
+			this.wallPin.locked = true;
+			this.wallPin.pendingLockEvent = true;
+		}
+		wakeUp();
+		return true;
+	}
+
+	public boolean canActivateStagger() {
+		if (this.rootPart == null) {
+			return false;
+		}
+		RigidBodyPart leftLeg = findLegOrArmPart(RigidBodyPart.PartRole.LEG, true);
+		RigidBodyPart rightLeg = findLegOrArmPart(RigidBodyPart.PartRole.LEG, false);
+		RigidBodyPart leftArm = findLegOrArmPart(RigidBodyPart.PartRole.ARM, true);
+		RigidBodyPart rightArm = findLegOrArmPart(RigidBodyPart.PartRole.ARM, false);
+		return leftLeg != null && rightLeg != null && (leftArm != null || rightArm != null);
+	}
+
+	/**
+	 * Attempts to enter GTA IV-style dying active stagger: balances upright briefly,
+	 * stumbles backward away from the hit, and clutches the nearest arm over the wound.
+	 */
+	public boolean activateActiveStagger(Vector3f impactDirWorld, Vector3f hitPointWorld, float durationSeconds, long seed) {
+		if (!canActivateStagger() || hitPointWorld == null) {
+			return false;
+		}
+		RigidBodyPart body = this.rootPart;
+		RigidBodyPart leftLeg = findLegOrArmPart(RigidBodyPart.PartRole.LEG, true);
+		RigidBodyPart rightLeg = findLegOrArmPart(RigidBodyPart.PartRole.LEG, false);
+		RigidBodyPart leftArm = findLegOrArmPart(RigidBodyPart.PartRole.ARM, true);
+		RigidBodyPart rightArm = findLegOrArmPart(RigidBodyPart.PartRole.ARM, false);
+		RigidBodyPart head = findPartByRole(RigidBodyPart.PartRole.HEAD);
+		if (body == null || leftLeg == null || rightLeg == null || (leftArm == null && rightArm == null)) {
+			return false;
+		}
+
+		Vector3f dirXZ = new Vector3f(impactDirWorld.x, 0.0f, impactDirWorld.z);
+		if (dirXZ.lengthSquared() < 1e-4f) {
+			Random rng = new Random(seed ^ 0x5f3759dfL);
+			float angle = rng.nextFloat() * (float) (Math.PI * 2.0);
+			dirXZ.set((float) Math.cos(angle), 0.0f, (float) Math.sin(angle));
+		} else {
+			dirXZ.normalize();
+		}
+
+		RigidBodyPart clutchArm;
+		RigidBodyPart freeArm;
+		if (leftArm != null && rightArm != null) {
+			float dLeft = leftArm.pos.distanceSquared(hitPointWorld);
+			float dRight = rightArm.pos.distanceSquared(hitPointWorld);
+			if (Math.abs(dLeft - dRight) < 0.04f) {
+				boolean pickLeft = (seed & 1L) == 0L;
+				clutchArm = pickLeft ? leftArm : rightArm;
+				freeArm = pickLeft ? rightArm : leftArm;
+			} else if (dLeft <= dRight) {
+				clutchArm = leftArm;
+				freeArm = rightArm;
+			} else {
+				clutchArm = rightArm;
+				freeArm = leftArm;
+			}
+		} else {
+			clutchArm = leftArm != null ? leftArm : rightArm;
+			freeArm = null;
+		}
+
+		float legY = 0.5f * (leftLeg.pos.y + rightLeg.pos.y);
+		float topY = head != null ? (head.pos.y + head.halfExtents.y) : (body.pos.y + 0.7f);
+		float span = Math.max(0.55f, topY - legY);
+		float woundNorm = (hitPointWorld.y - legY) / span;
+
+		this.activeStagger = new ActiveStaggerState(
+			body,
+			head,
+			leftLeg,
+			rightLeg,
+			clutchArm,
+			freeArm,
+			findJointForChild(head),
+			findJointForChild(leftLeg),
+			findJointForChild(rightLeg),
+			findJointForChild(clutchArm),
+			findJointForChild(freeArm),
+			dirXZ,
+			hitPointWorld,
+			woundNorm,
+			durationSeconds,
+			seed
+		);
+		wakeUp();
+		return true;
+	}
+
+	private RigidBodyPart findPartByRole(RigidBodyPart.PartRole role) {
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			if (p.role == role) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	private RigidBodyPart findLegOrArmPart(RigidBodyPart.PartRole role, boolean left) {
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			if (p.role != role) {
+				continue;
+			}
+			String lower = p.name.toLowerCase(java.util.Locale.ROOT);
+			if (left ? lower.contains("left") : lower.contains("right")) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	private RagdollJoint findJointForChild(RigidBodyPart child) {
+		if (child == null) {
+			return null;
+		}
+		for (int i = 0; i < this.joints.size(); i++) {
+			RagdollJoint j = this.joints.get(i);
+			if (j.child == child) {
+				return j;
+			}
+		}
+		return null;
 	}
 
 	public float consumeWaterSplash(Vector3f outPos) {
@@ -192,6 +586,10 @@ public final class RagdollSimulation {
 	 * Hitting the head snaps the head & upper torso back; hitting legs sweeps legs out.
 	 */
 	public void applyImpulseAtPoint(Vector3f worldPoint, Vector3f impulse, float spreadRadius) {
+		applyImpulseAtPoint(worldPoint, impulse, spreadRadius, Float.POSITIVE_INFINITY);
+	}
+
+	public void applyImpulseAtPoint(Vector3f worldPoint, Vector3f impulse, float spreadRadius, float maxPartDeltaSpeed) {
 		if (this.parts.isEmpty() || impulse.lengthSquared() < 1e-8f) {
 			return;
 		}
@@ -222,6 +620,13 @@ public final class RagdollSimulation {
 				continue;
 			}
 			Vector3f localImp = new Vector3f(impulse).mul(share);
+			if (Float.isFinite(maxPartDeltaSpeed) && maxPartDeltaSpeed > 0.0f) {
+				float maxImp = maxPartDeltaSpeed * part.mass;
+				float impSq = localImp.lengthSquared();
+				if (impSq > maxImp * maxImp) {
+					localImp.mul(maxImp / (float) Math.sqrt(impSq));
+				}
+			}
 			Vector3f r = new Vector3f(worldPoint).sub(part.pos);
 			// Clamp lever arm slightly so tiny extremity hits don't cause excessive spin
 			float rLen = r.length();
@@ -267,6 +672,8 @@ public final class RagdollSimulation {
 			part.applyImpulseAtOffset(imp, offset, this.tmpInvI);
 		}
 		if (anyAffected) {
+			cancelActiveStagger();
+			unpinFromWall();
 			wakeUp();
 		}
 	}
@@ -337,11 +744,15 @@ public final class RagdollSimulation {
 	}
 
 	public float getCurrentMuscleTone() {
-		if (this.config.euphoriaDuration() <= 1e-4f || this.ageSeconds >= this.config.euphoriaDuration() * 2.5f) {
-			return 0.0f;
+		float decayTone = 0.0f;
+		if (this.config.euphoriaDuration() > 1e-4f && this.ageSeconds < this.config.euphoriaDuration() * 2.5f) {
+			float tau = this.config.euphoriaDuration() * 0.5f;
+			decayTone = this.config.initialMuscleTone() * (float) Math.exp(-this.ageSeconds / Math.max(tau, 0.05f));
 		}
-		float tau = this.config.euphoriaDuration() * 0.5f;
-		return this.config.initialMuscleTone() * (float) Math.exp(-this.ageSeconds / Math.max(tau, 0.05f));
+		if (this.activeStagger != null) {
+			return Math.max(decayTone, this.activeStagger.stamina * 1.15f);
+		}
+		return decayTone;
 	}
 
 	void advanceAge(float dt) {
@@ -364,8 +775,23 @@ public final class RagdollSimulation {
 			maxY = Math.max(maxY, p.pos.y + pad);
 			maxZ = Math.max(maxZ, p.pos.z + pad);
 		}
+		if (this.wallPin != null && this.wallPin.wallBlockBox != null) {
+			WorldCollider.ColliderBox wb = this.wallPin.wallBlockBox;
+			minX = Math.min(minX, (float) wb.minX() - 0.15f);
+			minY = Math.min(minY, (float) wb.minY() - 0.15f);
+			minZ = Math.min(minZ, (float) wb.minZ() - 0.15f);
+			maxX = Math.max(maxX, (float) wb.maxX() + 0.15f);
+			maxY = Math.max(maxY, (float) wb.maxY() + 0.15f);
+			maxZ = Math.max(maxZ, (float) wb.maxZ() + 0.15f);
+		}
 		this.cachedColliders.clear();
 		collider.collectBlockColliders(minX, minY, minZ, maxX, maxY, maxZ, this.cachedColliders);
+		if (this.wallPin != null && this.wallPin.wallBlockBox != null
+			&& !containsMatchingBox(this.cachedColliders, this.wallPin.wallBlockBox)) {
+			// The pinned wall block was broken/removed — release immediately so the corpse drops!
+			this.wallPin = null;
+			wakeUp();
+		}
 	}
 
 	boolean isSupportedByWorld(WorldCollider collider) {
@@ -405,6 +831,11 @@ public final class RagdollSimulation {
 	}
 
 	boolean hasWorldSupportVanished(WorldCollider collider) {
+		if (this.wallPin != null && this.wallPin.wallBlockBox != null
+			&& !containsMatchingBox(this.cachedColliders, this.wallPin.wallBlockBox)) {
+			this.wallPin = null;
+			return true;
+		}
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart p = this.parts.get(i);
 			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z);
@@ -468,6 +899,10 @@ public final class RagdollSimulation {
 	private boolean isStillSupported(WorldCollider collider) {
 		if (hasWorldSupportVanished(collider)) {
 			return false;
+		}
+		if (this.wallPin != null && this.wallPin.locked) {
+			return this.wallPin.wallBlockBox == null
+				|| containsMatchingBox(this.cachedColliders, this.wallPin.wallBlockBox);
 		}
 		float totalMass = getTotalMass();
 		float supportedMass = 0.0f;
@@ -595,11 +1030,309 @@ public final class RagdollSimulation {
 			if (angSq > 32.0f * 32.0f) {
 				p.angVel.mul(32.0f / (float) Math.sqrt(angSq));
 			}
+		}
 
+		// 2. GTA IV active ragdoll balancing/stagger & HL2 wall-pin flight carry (before pose prediction)
+		if (this.activeStagger != null) {
+			updateActiveStagger(h);
+		}
+		if (this.wallPin != null) {
+			updateWallPinFlight(h);
+		}
+
+		// 3. Snapshot predicted vertical velocities & advance predicted poses
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
 			p.predictedVelY = p.vel.y;
 			p.pos.fma(h, p.vel);
 			p.applyWorldRotationDelta(p.angVel.x * h, p.angVel.y * h, p.angVel.z * h);
 		}
+	}
+
+	private void updateActiveStagger(float h) {
+		ActiveStaggerState st = this.activeStagger;
+		if (st == null) {
+			return;
+		}
+
+		st.elapsed += h;
+		if (st.elapsed >= st.duration || this.inWaterThisStep) {
+			this.activeStagger = null;
+			return;
+		}
+
+		// Smooth stamina curve: stays strong for ~52% of duration, then gracefully gives out
+		float progress = st.elapsed / st.duration;
+		float stamina;
+		if (progress <= 0.52f) {
+			stamina = 1.0f;
+		} else {
+			float t = (progress - 0.52f) / 0.48f;
+			float smooth = t * t * (3.0f - 2.0f * t);
+			stamina = Math.max(0.0f, 1.0f - smooth);
+		}
+		st.stamina = stamina;
+		if (stamina <= 0.02f) {
+			this.activeStagger = null;
+			return;
+		}
+
+		// Upright check: if tipped beyond ~47 deg, stop fighting and fall naturally
+		Vector3f bodyUp = st.body.rot.transform(st.rootUpLocal, new Vector3f()).normalize();
+		if (bodyUp.y < 0.68f) {
+			this.activeStagger = null;
+			return;
+		}
+
+		// Ground-under-feet check: abort immediately if stumbling off a cliff / ledge
+		float leftFootY = st.leftLeg.pos.y - computeWorldHalfY(st.leftLeg, st.scratchMat);
+		float rightFootY = st.rightLeg.pos.y - computeWorldHalfY(st.rightLeg, st.scratchMat);
+		float lowestFootY = Math.min(leftFootY, rightFootY);
+		boolean grounded = isLegSupportedByCachedColliders(st.leftLeg, lowestFootY)
+			|| isLegSupportedByCachedColliders(st.rightLeg, lowestFootY);
+		if (!grounded && st.elapsed > 0.12f) {
+			this.activeStagger = null;
+			return;
+		}
+
+		st.stepPhase += h * (8.5f + 2.8f * stamina);
+		float stepSin = (float) Math.sin(st.stepPhase);
+		float stepCos = (float) Math.cos(st.stepPhase);
+
+		// Target upright axis with subtle backward stumble lean + forward hunch as stamina fades
+		float leanBack = (0.14f * stamina) + (st.woundHeightNorm < 0.40f ? -0.18f : 0.0f);
+		float hunch = (1.0f - stamina) * 0.22f;
+		float leanAmount = leanBack - hunch;
+		Vector3f sideDir = new Vector3f(-st.staggerDirXZ.z, 0.0f, st.staggerDirXZ.x);
+		Vector3f targetUp = new Vector3f(
+			st.staggerDirXZ.x * leanAmount + sideDir.x * (0.07f * st.swaySign * stepSin * stamina),
+			1.0f,
+			st.staggerDirXZ.z * leanAmount + sideDir.z * (0.07f * st.swaySign * stepSin * stamina)
+		).normalize();
+
+		// PD upright torque on torso body
+		Vector3f tiltAxis = new Vector3f(bodyUp).cross(targetUp);
+		float kpRot = 180.0f * stamina;
+		float kdRot = 20.0f * (0.4f + 0.6f * stamina);
+		Vector3f angAcc = new Vector3f(
+			tiltAxis.x * kpRot - st.body.angVel.x * kdRot,
+			-st.body.angVel.y * kdRot * 0.65f,
+			tiltAxis.z * kpRot - st.body.angVel.z * kdRot
+		);
+		st.body.angVel.fma(h, angAcc);
+		float bodyAngSq = st.body.angVel.lengthSquared();
+		if (bodyAngSq > 5.0f * 5.0f) {
+			st.body.angVel.mul(5.0f / (float) Math.sqrt(bodyAngSq));
+		}
+
+		// Vertical leg-support anti-gravity drive on upper body (only while feet have floor)
+		if (grounded) {
+			float antiG = -this.config.gravity() * stamina;
+			float targetY = st.standComY - (1.0f - stamina) * 0.14f - Math.abs(stepSin) * 0.025f * stamina;
+			float vertErr = targetY - st.body.pos.y;
+			float bodyCorr = Math.max(-18.0f, Math.min(48.0f, vertErr * 135.0f - st.body.vel.y * 20.0f)) * stamina;
+			st.body.vel.y += (antiG + bodyCorr) * h;
+			if (st.head != null) {
+				st.head.vel.y += antiG * h;
+			}
+			if (st.clutchArm != null) {
+				st.clutchArm.vel.y += antiG * 0.90f * h;
+			}
+			if (st.freeArm != null) {
+				st.freeArm.vel.y += antiG * 0.90f * h;
+			}
+
+			// Slight swing-foot lift so stepping legs clear floor friction instead of pinning heels
+			float leftLift = Math.max(0.0f, stepSin) * 14.0f * stamina;
+			float rightLift = Math.max(0.0f, -stepSin) * 14.0f * stamina;
+			st.leftLeg.vel.y += leftLift * h;
+			st.rightLeg.vel.y += rightLift * h;
+
+			// Coherent backward stumbling shuffle across the whole skeleton
+			float targetHoriz = st.baseShuffleSpeed * (0.35f + 0.65f * stamina);
+			float curAlong = st.body.vel.x * st.staggerDirXZ.x + st.body.vel.z * st.staggerDirXZ.z;
+			float curSide = st.body.vel.x * sideDir.x + st.body.vel.z * sideDir.z;
+			float targetSide = 0.22f * st.swaySign * stepCos * stamina;
+			float accelAlong = (targetHoriz - curAlong) * 7.0f * stamina;
+			float accelSide = (targetSide - curSide) * 6.5f * stamina;
+			float ax = st.staggerDirXZ.x * accelAlong + sideDir.x * accelSide;
+			float az = st.staggerDirXZ.z * accelAlong + sideDir.z * accelSide;
+			st.body.vel.x += ax * h;
+			st.body.vel.z += az * h;
+			if (st.head != null) {
+				st.head.vel.x += ax * 0.85f * h;
+				st.head.vel.z += az * 0.85f * h;
+			}
+			if (st.clutchArm != null) {
+				st.clutchArm.vel.x += ax * 0.80f * h;
+				st.clutchArm.vel.z += az * 0.80f * h;
+			}
+			if (st.freeArm != null) {
+				st.freeArm.vel.x += ax * 0.80f * h;
+				st.freeArm.vel.z += az * 0.80f * h;
+			}
+			float leftLagAlong = (st.body.pos.x - st.leftLeg.pos.x) * st.staggerDirXZ.x + (st.body.pos.z - st.leftLeg.pos.z) * st.staggerDirXZ.z;
+			float rightLagAlong = (st.body.pos.x - st.rightLeg.pos.x) * st.staggerDirXZ.x + (st.body.pos.z - st.rightLeg.pos.z) * st.staggerDirXZ.z;
+			float leftStepTarget = Math.max(0.0f, stepSin) * 0.20f * stamina;
+			float rightStepTarget = Math.max(0.0f, -stepSin) * 0.20f * stamina;
+			float leftAccel = accelAlong + (leftLagAlong + leftStepTarget) * 32.0f * stamina;
+			float rightAccel = accelAlong + (rightLagAlong + rightStepTarget) * 32.0f * stamina;
+			st.leftLeg.vel.x += (st.staggerDirXZ.x * leftAccel + sideDir.x * accelSide) * h;
+			st.leftLeg.vel.z += (st.staggerDirXZ.z * leftAccel + sideDir.z * accelSide) * h;
+			st.rightLeg.vel.x += (st.staggerDirXZ.x * rightAccel + sideDir.x * accelSide) * h;
+			st.rightLeg.vel.z += (st.staggerDirXZ.z * rightAccel + sideDir.z * accelSide) * h;
+		}
+
+		// Alternating leg stepping reflex biases compensated for mid-stride spawn pitch
+		if (st.leftLegJoint != null) {
+			float desiredLPitch = -0.22f * stamina - 0.34f * Math.max(-1.0f, Math.min(1.0f, stepSin)) * stamina;
+			float lPitch = Math.max(-1.10f, Math.min(0.30f, desiredLPitch - st.leftLegRestPitch));
+			st.leftLegJoint.reflexBias.identity().rotateXYZ(lPitch, 0.0f, -0.02f);
+		}
+		if (st.rightLegJoint != null) {
+			float desiredRPitch = -0.22f * stamina + 0.34f * Math.max(-1.0f, Math.min(1.0f, stepSin)) * stamina;
+			float rPitch = Math.max(-1.10f, Math.min(0.30f, desiredRPitch - st.rightLegRestPitch));
+			st.rightLegJoint.reflexBias.identity().rotateXYZ(rPitch, 0.0f, 0.02f);
+		}
+
+		// Wound-clutching arm reaches toward actual wound height (compensated for raised zombie arms vs hanging arms)
+		if (st.clutchArmJoint != null) {
+			float tremor = 0.06f * (float) Math.sin(st.elapsed * 22.0f);
+			float desiredPitch;
+			float clutchYaw;
+			float clutchRoll;
+			if (st.woundHeightNorm > 0.72f) {
+				desiredPitch = -1.46f + tremor;
+				clutchYaw = -st.clutchSign * 0.16f;
+				clutchRoll = -st.clutchSign * 0.16f;
+			} else if (st.woundHeightNorm >= 0.34f) {
+				desiredPitch = -1.12f + tremor;
+				clutchYaw = -st.clutchSign * 0.22f;
+				clutchRoll = -st.clutchSign * 0.17f;
+			} else {
+				desiredPitch = -0.82f + tremor;
+				clutchYaw = -st.clutchSign * 0.20f;
+				clutchRoll = -st.clutchSign * 0.15f;
+			}
+			float clutchPitch = Math.max(-1.85f, Math.min(0.68f, desiredPitch - st.clutchArmRestPitch));
+			st.clutchArmJoint.reflexBias.identity().rotateXYZ(clutchPitch, clutchYaw, clutchRoll);
+		}
+
+		// Opposite free arm flails outward for balance
+		if (st.freeArmJoint != null) {
+			float desiredFreePitch = -0.52f - 0.26f * stepSin * stamina;
+			float freePitch = Math.max(-1.60f, Math.min(0.68f, desiredFreePitch - st.freeArmRestPitch));
+			float freeRoll = st.freeSign * (0.46f + 0.18f * stepCos * stamina);
+			st.freeArmJoint.reflexBias.identity().rotateXYZ(freePitch, 0.0f, freeRoll);
+		}
+
+		// Head tilts slightly toward the wound side in shock
+		if (st.headJoint != null) {
+			float headPitch = st.woundHeightNorm > 0.72f ? -0.22f : 0.28f;
+			st.headJoint.reflexBias.identity().rotateXYZ(
+				headPitch + 0.06f * stepSin,
+				st.clutchSign * 0.24f,
+				st.clutchSign * 0.18f
+			);
+		}
+	}
+
+	private boolean isLegSupportedByCachedColliders(RigidBodyPart leg, float refFootY) {
+		double minFloorY = refFootY - 0.42;
+		double maxFloorY = refFootY + 0.30;
+		double pad = 0.20;
+		for (int b = 0; b < this.cachedColliders.size(); b++) {
+			WorldCollider.ColliderBox box = this.cachedColliders.get(b);
+			if (box.maxY() >= minFloorY && box.maxY() <= maxFloorY
+				&& box.maxX() >= leg.pos.x - pad && box.minX() <= leg.pos.x + pad
+				&& box.maxZ() >= leg.pos.z - pad && box.minZ() <= leg.pos.z + pad) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void updateWallPinFlight(float h) {
+		WallPinConstraint pin = this.wallPin;
+		if (pin == null) {
+			return;
+		}
+		if (pin.wallBlockBox != null && !containsMatchingBox(this.cachedColliders, pin.wallBlockBox)) {
+			this.wallPin = null;
+			return;
+		}
+		if (pin.locked) {
+			return;
+		}
+		pin.flightElapsed += h;
+		pin.part.rot.transform(pin.anchorLocal, pin.r);
+		pin.pWorld.set(pin.part.pos).add(pin.r);
+		pin.diff.set(pin.worldPinPos).sub(pin.pWorld);
+		float dist = pin.diff.length();
+		if (dist <= 0.26f) {
+			pin.locked = true;
+			pin.pendingLockEvent = true;
+			pin.part.vel.mul(0.20f);
+			return;
+		}
+		if (pin.flightElapsed >= 0.38f) {
+			// Blocked by intermediate obstacle before reaching the target wall
+			this.wallPin = null;
+			return;
+		}
+		pin.n.set(pin.diff).div(dist);
+		float carrySpeed = Math.max(9.0f, Math.min(15.5f, dist / Math.max(0.05f, 0.28f - pin.flightElapsed)));
+		float pull = Math.min(1.0f, h * 36.0f);
+		pin.part.vel.x += (pin.n.x * carrySpeed - pin.part.vel.x) * pull;
+		pin.part.vel.y += (pin.n.y * carrySpeed - pin.part.vel.y) * pull + (-this.config.gravity() * 0.92f * h);
+		pin.part.vel.z += (pin.n.z * carrySpeed - pin.part.vel.z) * pull;
+		if (this.rootPart != null && this.rootPart != pin.part) {
+			// Carry the heavy torso along the bolt trajectory too so extremity pins never stall mid-air
+			float rootPull = Math.min(1.0f, h * 24.0f);
+			float rootSpeed = carrySpeed * 0.90f;
+			this.rootPart.vel.x += (pin.n.x * rootSpeed - this.rootPart.vel.x) * rootPull;
+			this.rootPart.vel.y += (pin.n.y * rootSpeed - this.rootPart.vel.y) * rootPull + (-this.config.gravity() * 0.85f * h);
+			this.rootPart.vel.z += (pin.n.z * rootSpeed - this.rootPart.vel.z) * rootPull;
+		}
+	}
+
+	private void solveWallPinConstraint(float dt) {
+		WallPinConstraint pin = this.wallPin;
+		if (pin == null || !pin.locked) {
+			return;
+		}
+		pin.part.rot.transform(pin.anchorLocal, pin.r);
+		pin.pWorld.set(pin.part.pos).add(pin.r);
+		pin.diff.set(pin.worldPinPos).sub(pin.pWorld);
+
+		// Allow modest outward slack along +wallNormal so a sideways-turned limb or torso resting
+		// against the solid wall face never fights ObbAabbContactSolver and causes wall-pin jitter/spin,
+		// while keeping the in-wall-plane anchor (vertical Y & wall tangent) rigidly locked.
+		float outFromWall = -pin.diff.dot(pin.wallNormal);
+		float maxOutwardSlack = 0.22f;
+		if (outFromWall > 0.0f) {
+			float removeNormal = Math.min(outFromWall, maxOutwardSlack);
+			pin.diff.fma(removeNormal, pin.wallNormal);
+		}
+
+		float dist = pin.diff.length();
+		if (dist < 1e-6f) {
+			return;
+		}
+		pin.n.set(pin.diff).div(dist);
+		pin.part.computeWorldInvInertia(pin.invI);
+		pin.c.set(pin.r).cross(pin.n);
+		pin.invI.transform(pin.c, pin.tmp);
+
+		float w = pin.part.invMass + pin.c.dot(pin.tmp);
+		float alpha = 2.0e-5f / (dt * dt);
+		float denom = w + alpha;
+		if (denom < 1e-9f) {
+			return;
+		}
+		float lambda = dist / denom;
+		pin.part.pos.fma(lambda * pin.part.invMass, pin.n);
+		pin.part.applyWorldRotationDelta(lambda * pin.tmp.x, lambda * pin.tmp.y, lambda * pin.tmp.z);
 	}
 
 	void solveSubstepLocalConstraints(float h) {
@@ -607,6 +1340,9 @@ public final class RagdollSimulation {
 		solveSelfCollisions(h);
 		for (int j = 0; j < this.joints.size(); j++) {
 			this.joints.get(j).solvePositionAndAngles(h, muscleTone, this.config.residualJointStiffness());
+		}
+		if (this.wallPin != null && this.wallPin.locked) {
+			solveWallPinConstraint(h);
 		}
 	}
 
@@ -662,6 +1398,26 @@ public final class RagdollSimulation {
 		// Velocity-level joint angular damping
 		for (int j = 0; j < this.joints.size(); j++) {
 			this.joints.get(j).applyAngularDamping(h, muscleTone, this.config.jointAngularDamping());
+		}
+
+		// Heavy wall-pin friction so pinned corpses dangle and settle naturally without propeller-spinning
+		if (this.wallPin != null && this.wallPin.locked) {
+			RigidBodyPart pp = this.wallPin.part;
+			float shaftSpin = pp.angVel.dot(this.wallPin.arrowDirWorld);
+			float twistDamp = 1.0f - (float) Math.exp(-14.0f * h);
+			pp.angVel.fma(-shaftSpin * twistDamp, this.wallPin.arrowDirWorld);
+			float pendDamp = (float) Math.exp(-7.5f * h);
+			pp.angVel.mul(pendDamp);
+			float pinLinDamp = (float) Math.exp(-14.0f * h);
+			pp.vel.mul(pinLinDamp);
+			// Gentle wall-drag damping on dangling limbs so the hanging ragdoll swings briefly then settles calmly
+			float hangAngDamp = (float) Math.exp(-2.2f * h);
+			for (int i = 0; i < this.parts.size(); i++) {
+				RigidBodyPart p = this.parts.get(i);
+				if (p != pp) {
+					p.angVel.mul(hangAngDamp);
+				}
+			}
 		}
 	}
 
@@ -743,6 +1499,10 @@ public final class RagdollSimulation {
 			maxAngSq = Math.max(maxAngSq, p.angVel.lengthSquared());
 		}
 
+		if (this.activeStagger != null || (this.wallPin != null && !this.wallPin.locked)) {
+			this.sleepTimerSeconds = 0.0f;
+			return;
+		}
 		if (this.inWaterThisStep && this.waterBuoyancyScale > 1.05f) {
 			// Keep floating bodies gently bobbing & responsive to arriving currents instead of freezing
 			this.sleepTimerSeconds = 0.0f;
