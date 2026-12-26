@@ -1,0 +1,37 @@
+name: Sync Release to Modrinth
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: "Comma-separated GitHub Release tag(s) to sync (e.g. v1.6.0+1.21.11,v1.6.0+1.21.1,v1.6.0+1.20.1)"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate metadata without uploading to Modrinth"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  sync-modrinth:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout main workflow scripts
+        uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - name: Sync GitHub Release to Modrinth
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          MODRINTH_PROJECT_ID: hr2or9Oj
+          RELEASE_TAGS: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tags }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: python3 .github/scripts/sync_modrinth.py
