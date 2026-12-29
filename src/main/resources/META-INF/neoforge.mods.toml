@@ -1,0 +1,32 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="GPL-3.0-only"
+issueTrackerURL="https://github.com/xiudra29980-del/kinetic-ragdoll/issues"
+
+[[mods]]
+modId="kinetic_ragdoll"
+version="${version}"
+displayName="Kinetic Ragdoll"
+displayURL="https://modrinth.com/mod/kinetic-ragdoll"
+logoFile="assets/kinetic_ragdoll/icon.png"
+authors="Xiudra"
+description='''
+Replaces NPC death animations with heavy Source-Engine and Euphoria-inspired articulated ragdoll physics, featuring GTA IV-style active dying stagger, Half-Life 2 arrow wall-pinning, toggleable combat/explosion blood mist, dynamic spreading blood pools, live & corpse arrow sticking, weapon disarming, species-accurate gibbing, and weighted impact audio.
+'''
+
+[[mixins]]
+config="kinetic_ragdoll.client.mixins.json"
+
+[[dependencies.kinetic_ragdoll]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.kinetic_ragdoll]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.21.2)"
+ordering="NONE"
+side="CLIENT"
