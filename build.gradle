@@ -1,33 +1,52 @@
 plugins {
-	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+	id 'java'
+	id 'net.neoforged.moddev.legacyforge' version "${moddev_version}"
 	id 'maven-publish'
 }
 
-repositories {
-	maven {
-		name = "Modrinth"
-		url = "https://api.modrinth.com/maven"
+base {
+	archivesName = 'kinetic-ragdoll'
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(17)
+	withSourcesJar()
+}
+
+sourceSets {
+	main {
+		java.srcDir 'src/client/java'
+		resources.srcDir 'src/client/resources'
 	}
 }
 
-loom {
-	splitEnvironmentSourceSets()
+legacyForge {
+	version = "${project.forge_version}"
+
+	runs {
+		client {
+			client()
+			systemProperty 'forge.logging.markers', 'REGISTRIES'
+			systemProperty 'forge.logging.console.level', 'info'
+		}
+	}
 
 	mods {
-		"kinetic_ragdoll" {
+		kinetic_ragdoll {
 			sourceSet sourceSets.main
-			sourceSet sourceSets.client
 		}
 	}
 }
 
-dependencies {
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	mappings loom.officialMojangMappings()
-	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-	modCompileOnly "maven.modrinth:modmenu:7.2.2"
+mixin {
+	add sourceSets.main, 'kinetic_ragdoll.refmap.json'
+	config 'kinetic_ragdoll.client.mixins.json'
+}
 
+dependencies {
+	annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
+	testImplementation 'org.joml:joml:1.10.5'
 	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -38,40 +57,54 @@ test {
 
 processResources {
 	def version = project.version
-	inputs.property "version", version
+	inputs.property 'version', version
 
-	filesMatching("fabric.mod.json") {
-		expand "version": version
+	filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+		expand 'version': version
 	}
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 17
-}
-
-java {
-	withSourcesJar()
-
-	sourceCompatibility = JavaVersion.VERSION_17
-	targetCompatibility = JavaVersion.VERSION_17
+	options.encoding = 'UTF-8'
+	options.release = 17
 }
 
 jar {
 	def projectName = project.name
-	inputs.property "projectName", projectName
+	inputs.property 'projectName', projectName
 
-	from("LICENSE") {
-		rename { "${it}_$projectName"}
+	from('LICENSE') {
+		rename { "${it}_${projectName}" }
 	}
+
+	manifest {
+		attributes([
+			'Specification-Title'     : 'Kinetic Ragdoll',
+			'Specification-Vendor'    : 'Xiudra',
+			'Specification-Version'   : '1',
+			'Implementation-Title'    : project.name,
+			'Implementation-Version'  : project.version,
+			'Implementation-Vendor'   : 'Xiudra',
+			'MixinConfigs'            : 'kinetic_ragdoll.client.mixins.json'
+		])
+	}
+}
+
+// Reobfuscated jar is the primary distributable jar in legacyForge
+tasks.named('reobfJar').configure {
+	archiveClassifier.set('')
+}
+
+tasks.named('jar').configure {
+	archiveClassifier.set('slim')
 }
 
 publishing {
 	publications {
-		create("mavenJava", MavenPublication) {
+		create('mavenJava', MavenPublication) {
 			from components.java
 		}
 	}
-
 	repositories {
 	}
 }

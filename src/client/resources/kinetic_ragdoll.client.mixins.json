@@ -1,7 +1,9 @@
 {
 	"required": true,
+	"minVersion": "0.8",
 	"package": "com.kineticragdoll.client.mixin",
 	"compatibilityLevel": "JAVA_17",
+	"refmap": "kinetic_ragdoll.refmap.json",
 	"client": [
 		"AgeableHierarchicalModelAccessor",
 		"AgeableHierarchicalModelMixin",

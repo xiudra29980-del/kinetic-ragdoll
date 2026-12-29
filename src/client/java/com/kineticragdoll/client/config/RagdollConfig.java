@@ -7,11 +7,11 @@ import com.kineticragdoll.physics.PhysicsConfig;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import net.fabricmc.loader.api.FabricLoader;
+import net.minecraftforge.fml.loading.FMLPaths;
 
 public final class RagdollConfig {
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-	private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("kinetic_ragdoll.json");
+	private static final Path CONFIG_PATH = FMLPaths.CONFIGDIR.get().resolve("kinetic_ragdoll.json");
 
 	public boolean enabled = true;
 	public PhysicsConfig.Preset preset = PhysicsConfig.Preset.GTA4_SOURCE;
