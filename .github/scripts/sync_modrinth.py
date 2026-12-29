@@ -4,9 +4,10 @@ Syncs one or more GitHub Releases of Kinetic Ragdoll to Modrinth via REST API v2
 
 Features:
 - Downloads the primary playable .jar directly from GitHub Release assets
-- Extracts Minecraft version from tag (e.g. v1.6.0+1.21.11 -> 1.21.11) or fabric.mod.json
+- Automatically detects loader (fabric / forge / neoforge) from tag suffix and JAR metadata
+- Extracts Minecraft version from tag (e.g. v1.6.0+1.20.1-forge -> 1.20.1) or mod metadata
 - Copies GitHub Release title, changelog body, and prerelease status -> release/beta/alpha
-- Attaches Fabric API (required) and Mod Menu (optional) Modrinth project dependencies
+- Attaches Fabric API (required) + Mod Menu (optional) for Fabric builds, and no extra deps for Forge/NeoForge
 - Idempotent: checks existing Modrinth versions first and skips already-published versions
 """
 
@@ -65,34 +66,57 @@ def download_file(url: str, dest: Path, headers: dict[str, str]) -> None:
         raise RuntimeError(f"Failed downloading {url} (HTTP {err.code}): {body}") from err
 
 
-def extract_mc_version_from_jar(jar_path: Path) -> str | None:
+def inspect_jar_metadata(jar_path: Path) -> tuple[str | None, str | None]:
+    """Returns (loader, mc_version) detected from mod metadata inside the JAR."""
     try:
         with zipfile.ZipFile(jar_path, "r") as zf:
-            if "fabric.mod.json" not in zf.namelist():
-                return None
-            meta = json.loads(zf.read("fabric.mod.json").decode("utf-8"))
-            mc_dep = str(meta.get("depends", {}).get("minecraft", ""))
-            m = re.search(r"(\d+\.\d+(?:\.\d+)?)", mc_dep)
-            return m.group(1) if m else None
+            names = set(zf.namelist())
+            if "META-INF/neoforge.mods.toml" in names:
+                toml = zf.read("META-INF/neoforge.mods.toml").decode("utf-8", errors="replace")
+                m = re.search(r'modId\s*=\s*"minecraft"[\s\S]*?versionRange\s*=\s*"\[(\d+\.\d+(?:\.\d+)?)', toml)
+                return "neoforge", (m.group(1) if m else None)
+            if "META-INF/mods.toml" in names:
+                toml = zf.read("META-INF/mods.toml").decode("utf-8", errors="replace")
+                m = re.search(r'modId\s*=\s*"minecraft"[\s\S]*?versionRange\s*=\s*"\[(\d+\.\d+(?:\.\d+)?)', toml)
+                return "forge", (m.group(1) if m else None)
+            if "fabric.mod.json" in names:
+                meta = json.loads(zf.read("fabric.mod.json").decode("utf-8"))
+                mc_dep = str(meta.get("depends", {}).get("minecraft", ""))
+                m = re.search(r"(\d+\.\d+(?:\.\d+)?)", mc_dep)
+                return "fabric", (m.group(1) if m else None)
     except Exception:
-        return None
+        pass
+    return None, None
 
 
-def parse_version_metadata(release: dict[str, Any], jar_path: Path) -> tuple[str, str, str]:
+def parse_version_metadata(release: dict[str, Any], jar_path: Path) -> tuple[str, str, str, str]:
+    """Returns (version_number, mc_version, loader, version_type)."""
     tag = str(release["tag_name"]).strip()
     version_number = tag[1:] if tag.startswith("v") else tag
+    jar_loader, jar_mc = inspect_jar_metadata(jar_path)
+
+    lower_tag = tag.lower()
+    if jar_loader:
+        loader = jar_loader
+    elif lower_tag.endswith("-neoforge") or "+neoforge" in lower_tag:
+        loader = "neoforge"
+    elif lower_tag.endswith("-forge") or "+forge" in lower_tag:
+        loader = "forge"
+    else:
+        loader = "fabric"
 
     mc_version: str | None = None
     if "+" in version_number:
-        candidate = version_number.split("+", 1)[1].strip()
-        if re.fullmatch(r"\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9._-]+)?", candidate):
-            mc_version = candidate
+        suffix = version_number.split("+", 1)[1].strip()
+        # Strip trailing loader suffix such as -forge / -neoforge / -fabric
+        suffix = re.sub(r"-(?:neoforge|forge|fabric)$", "", suffix, flags=re.IGNORECASE)
+        if re.fullmatch(r"\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9._-]+)?", suffix):
+            mc_version = suffix
     if not mc_version:
-        mc_version = extract_mc_version_from_jar(jar_path)
+        mc_version = jar_mc
     if not mc_version:
         raise RuntimeError(f"Could not determine Minecraft game version from tag '{tag}' or jar '{jar_path.name}'")
 
-    lower_tag = tag.lower()
     if "alpha" in lower_tag:
         version_type = "alpha"
     elif release.get("prerelease") or "beta" in lower_tag or "rc" in lower_tag:
@@ -100,7 +124,7 @@ def parse_version_metadata(release: dict[str, Any], jar_path: Path) -> tuple[str
     else:
         version_type = "release"
 
-    return version_number, mc_version, version_type
+    return version_number, mc_version, loader, version_type
 
 
 def select_primary_jar_asset(release: dict[str, Any]) -> dict[str, Any]:
@@ -108,7 +132,7 @@ def select_primary_jar_asset(release: dict[str, Any]) -> dict[str, Any]:
     candidates = [
         a for a in assets
         if str(a.get("name", "")).endswith(".jar")
-        and not str(a.get("name", "")).endswith(("-sources.jar", "-dev.jar", "-javadoc.jar"))
+        and not str(a.get("name", "")).endswith(("-sources.jar", "-dev.jar", "-javadoc.jar", "-slim.jar"))
     ]
     if not candidates:
         names = [a.get("name") for a in assets]
@@ -173,6 +197,7 @@ def sync_single_tag(
             print(f"Waiting for .jar asset upload on release {tag} (attempt {attempt}/{max_attempts})...")
             time.sleep(poll_interval)
     assert asset is not None
+
     jar_name = str(asset["name"])
     download_url = str(asset["browser_download_url"])
 
@@ -182,26 +207,30 @@ def sync_single_tag(
         print(f"Downloading {jar_name} from GitHub Release {tag}...")
         download_file(download_url, jar_path, {"User-Agent": USER_AGENT, "Accept": "application/octet-stream"})
 
-        version_number, mc_version, version_type = parse_version_metadata(release, jar_path)
+        version_number, mc_version, loader, version_type = parse_version_metadata(release, jar_path)
         if version_number in existing_versions:
-            msg = f"Skipped `{version_number}` (MC `{mc_version}`): already exists on Modrinth."
+            msg = f"Skipped `{version_number}` (MC `{mc_version}`, `{loader}`): already exists on Modrinth."
             print(msg)
             return msg
 
         release_title = str(release.get("name") or f"Kinetic Ragdoll {version_number}").strip()
         changelog = str(release.get("body") or f"Released {tag} from GitHub.").strip()
 
+        dependencies: list[dict[str, str]] = []
+        if loader == "fabric":
+            dependencies = [
+                {"project_id": FABRIC_API_PROJECT_ID, "dependency_type": "required"},
+                {"project_id": MODMENU_PROJECT_ID, "dependency_type": "optional"},
+            ]
+
         payload = {
             "name": release_title,
             "version_number": version_number,
             "changelog": changelog,
-            "dependencies": [
-                {"project_id": FABRIC_API_PROJECT_ID, "dependency_type": "required"},
-                {"project_id": MODMENU_PROJECT_ID, "dependency_type": "optional"},
-            ],
+            "dependencies": dependencies,
             "game_versions": [mc_version],
             "version_type": version_type,
-            "loaders": ["fabric"],
+            "loaders": [loader],
             "featured": version_type == "release",
             "status": "listed",
             "project_id": project_id,
@@ -215,7 +244,7 @@ def sync_single_tag(
         if dry_run:
             print(f"[DRY-RUN] Would upload {jar_name} to {MODRINTH_API}/version with metadata:")
             print(json.dumps(payload, indent=2, ensure_ascii=False))
-            return f"Dry-run OK for `{version_number}` (MC `{mc_version}`, `{version_type}`, `{jar_name}`)."
+            return f"Dry-run OK for `{version_number}` (MC `{mc_version}`, `{loader}`, `{version_type}`, `{jar_name}`)."
 
         cmd = [
             "curl",
@@ -244,7 +273,7 @@ def sync_single_tag(
         ver_id = created.get("id", "unknown")
         existing_versions.add(version_number)
         ver_url = f"https://modrinth.com/mod/{project_id}/version/{ver_id}"
-        msg = f"Published `{version_number}` (MC `{mc_version}`, `{version_type}`) -> {ver_url}"
+        msg = f"Published `{version_number}` (MC `{mc_version}`, `{loader}`, `{version_type}`) -> {ver_url}"
         print(msg)
         return msg
 
