@@ -1,33 +1,44 @@
 plugins {
-	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+	id 'java'
+	id 'net.neoforged.moddev' version "${moddev_version}"
 	id 'maven-publish'
 }
 
-repositories {
-	maven {
-		name = "Modrinth"
-		url = "https://api.modrinth.com/maven"
+base {
+	archivesName = 'kinetic-ragdoll'
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(21)
+	withSourcesJar()
+}
+
+sourceSets {
+	main {
+		java.srcDir 'src/client/java'
+		resources.srcDir 'src/client/resources'
 	}
 }
 
-loom {
-	splitEnvironmentSourceSets()
+neoForge {
+	version = "${project.neoforge_version}"
+
+	runs {
+		client {
+			client()
+			systemProperty 'neoforge.enabledGameTestNamespaces', 'kinetic_ragdoll'
+		}
+	}
 
 	mods {
-		"kinetic_ragdoll" {
+		kinetic_ragdoll {
 			sourceSet sourceSets.main
-			sourceSet sourceSets.client
 		}
 	}
 }
 
 dependencies {
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	mappings loom.officialMojangMappings()
-	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-	modCompileOnly "maven.modrinth:modmenu:17.0.1"
-
+	testImplementation 'org.joml:joml:1.10.8'
 	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -38,40 +49,33 @@ test {
 
 processResources {
 	def version = project.version
-	inputs.property "version", version
+	inputs.property 'version', version
 
-	filesMatching("fabric.mod.json") {
-		expand "version": version
+	filesMatching(['META-INF/neoforge.mods.toml']) {
+		expand 'version': version
 	}
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 21
-}
-
-java {
-	withSourcesJar()
-
-	sourceCompatibility = JavaVersion.VERSION_21
-	targetCompatibility = JavaVersion.VERSION_21
+	options.encoding = 'UTF-8'
+	options.release = 21
 }
 
 jar {
 	def projectName = project.name
-	inputs.property "projectName", projectName
+	inputs.property 'projectName', projectName
 
-	from("LICENSE") {
-		rename { "${it}_$projectName"}
+	from('LICENSE') {
+		rename { "${it}_${projectName}" }
 	}
 }
 
 publishing {
 	publications {
-		create("mavenJava", MavenPublication) {
+		create('mavenJava', MavenPublication) {
 			from components.java
 		}
 	}
-
 	repositories {
 	}
 }
