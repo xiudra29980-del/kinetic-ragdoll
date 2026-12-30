@@ -219,7 +219,7 @@ class RagdollPhysicsTest {
 		Vector3f rel = new Vector3f(pivotWorld).sub(entityOrigin);
 		Vector3f recoveredPx = renderBaseInv.transformPosition(rel, new Vector3f()).mul(16.0f);
 		Quaternionf recoveredRot = new Quaternionf(0.0f, 0.0f, 1.0f, 0.0f).mul(rotWorld).normalize();
-		Vector3f euler = recoveredRot.getEulerAnglesZYX(new Vector3f());
+		Vector3f euler = RotationUtils.toEulerZYX(recoveredRot, new Vector3f());
 
 		org.joml.Matrix4f renderedWorld = new org.joml.Matrix4f(renderBase)
 			.translate(recoveredPx.x / 16.0f, recoveredPx.y / 16.0f, recoveredPx.z / 16.0f)
@@ -229,6 +229,37 @@ class RagdollPhysicsTest {
 		Vector3f expectedPoint = worldMat.transformPosition(new Vector3f(-0.1f, 0.6f, 0.05f), new Vector3f()).add(entityOrigin);
 		Vector3f actualPoint = renderedWorld.transformPosition(new Vector3f(-0.1f, 0.6f, 0.05f), new Vector3f()).add(entityOrigin);
 		assertEquals(0.0f, expectedPoint.distance(actualPoint), 1e-4f);
+	}
+
+	@Test
+	void rotationUtilsRoundTripCoversRandomOrientationsAndGimbalLock() {
+		java.util.Random rng = new java.util.Random(42L);
+		Vector3f euler = new Vector3f();
+		Vector3f sample = new Vector3f(0.35f, -0.7f, 0.25f);
+
+		for (int i = 0; i < 100; i++) {
+			float ax = (rng.nextFloat() - 0.5f) * 6.0f;
+			float ay = (rng.nextFloat() - 0.5f) * 6.0f;
+			float az = (rng.nextFloat() - 0.5f) * 6.0f;
+			Quaternionf orig = new Quaternionf().rotationZYX(az, ay, ax).normalize();
+			RotationUtils.toEulerZYX(orig, euler);
+			Quaternionf rebuilt = new Quaternionf().rotationZYX(euler.z, euler.y, euler.x).normalize();
+
+			Vector3f p1 = orig.transform(sample, new Vector3f());
+			Vector3f p2 = rebuilt.transform(sample, new Vector3f());
+			assertEquals(0.0f, p1.distance(p2), 1e-4f, "Euler round-trip mismatch at sample " + i);
+		}
+
+		for (float pitch : new float[]{(float) (Math.PI * 0.5), (float) (-Math.PI * 0.5)}) {
+			for (float roll : new float[]{-1.2f, 0.0f, 0.85f}) {
+				Quaternionf gimbal = new Quaternionf().rotationZYX(0.4f, pitch, roll).normalize();
+				RotationUtils.toEulerZYX(gimbal, euler);
+				Quaternionf rebuilt = new Quaternionf().rotationZYX(euler.z, euler.y, euler.x).normalize();
+				Vector3f p1 = gimbal.transform(sample, new Vector3f());
+				Vector3f p2 = rebuilt.transform(sample, new Vector3f());
+				assertEquals(0.0f, p1.distance(p2), 1e-3f, "Gimbal lock mismatch at pitch=" + pitch);
+			}
+		}
 	}
 
 	@Test
@@ -733,7 +764,7 @@ class RagdollPhysicsTest {
 	void jointSeamResolverSealsBentHipCrackWithoutMutatingPhysics() {
 		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
 		RagdollSimulation sim = new RagdollSimulation(cfg);
-		Quaternionf mcRot = new Quaternionf().rotationZ((float) Math.PI); // MC scale(-1,-1,1): local +Y is world -Y
+		Quaternionf mcRot = new Quaternionf().rotationZ((float) Math.PI);
 
 		RigidBodyPart body = new RigidBodyPart(
 			0, "body", RigidBodyPart.PartRole.CORE,
@@ -752,16 +783,12 @@ class RagdollPhysicsTest {
 			-1.50f, 0.44f, -0.10f, 0.32f, -0.24f, 0.24f, 0.75f, 0.96f
 		));
 
-		// Test forward hip bends (0, 30, 60, 85 deg) + simulated XPBD socket pull gap of 0.03m
-		// Under right-hand rule around +X: rotationX(+rad) swings world -Y (down) toward world -Z (forward),
-		// which opens the rear (+Z) hip crack unless sealed by JointSeamResolver.
 		float[] forwardDegs = {0.0f, 30.0f, 60.0f, 85.0f};
 		Vector3f torsoRearBottom = new Vector3f(0.119f, 0.75f, 0.125f);
 		for (float deg : forwardDegs) {
 			float rad = (float) Math.toRadians(deg);
 			Quaternionf bendWorld = new Quaternionf().rotationX(rad);
 			rightLeg.rot.set(bendWorld).mul(mcRot).normalize();
-			// Intentionally pull physical leg 0.03m away from hip socket to verify XPBD snap
 			Vector3f pulledHip = new Vector3f(0.119f, 0.72f, 0.01f);
 			Vector3f comOffset = rightLeg.rot.transform(new Vector3f(0.0f, 0.375f, 0.0f));
 			rightLeg.pos.set(pulledHip).add(comOffset);
@@ -770,30 +797,44 @@ class RagdollPhysicsTest {
 			Vector3f savedLegPos = new Vector3f(rightLeg.pos);
 			Vector3f[] visualPivots = JointSeamResolver.computeVisualPivots(sim);
 
-			// Must NEVER mutate physical bodies
 			assertEquals(savedBodyPos, body.pos);
 			assertEquals(savedLegPos, rightLeg.pos);
 
-			// Leg rear-top corner in leg local coords (MC scale(-1,-1,1): local +Z is world +Z, local Y=0 is top)
 			Vector3f rearTopWorld = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, 0.125f)).add(visualPivots[1]);
 			Vector3f frontTopWorld = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, -0.125f)).add(visualPivots[1]);
-
 			float rearCrackDist = rearTopWorld.distance(torsoRearBottom);
 			assertTrue(rearCrackDist < 0.020f,
-				"Bent leg rear-top corner at +" + deg + " deg forward must seal tightly against torso rear-bottom; gap=" + rearCrackDist);
+				"Bent leg rear-top corner at +" + deg + " deg forward must seal tightly; gap=" + rearCrackDist);
 			assertTrue(frontTopWorld.z < 0.124f,
-				"Front-top corner at +" + deg + " deg forward must stay strictly inside torso back face (no Z-fighting); z=" + frontTopWorld.z);
+				"Front-top corner at +" + deg + " deg forward must stay strictly inside torso back face; z=" + frontTopWorld.z);
 		}
 
-		// Also verify backward bend (-25 deg: rotationX(-rad) swings -Y toward +Z, opening front -Z seam)
 		Vector3f torsoFrontBottom = new Vector3f(0.119f, 0.75f, -0.125f);
 		rightLeg.rot.set(new Quaternionf().rotationX((float) Math.toRadians(-25.0f))).mul(mcRot).normalize();
 		rightLeg.pos.set(0.119f, 0.75f, 0.0f).add(rightLeg.rot.transform(new Vector3f(0.0f, 0.375f, 0.0f)));
 		Vector3f[] backPivots = JointSeamResolver.computeVisualPivots(sim);
 		Vector3f frontTopBack = rightLeg.rot.transform(new Vector3f(0.0f, 0.0f, -0.125f)).add(backPivots[1]);
-		float frontCrackDist = frontTopBack.distance(torsoFrontBottom);
-		assertTrue(frontCrackDist < 0.015f,
-			"Backward-bent leg front-top corner must seal tightly against torso front-bottom; gap=" + frontCrackDist);
+		assertTrue(frontTopBack.distance(torsoFrontBottom) < 0.015f);
+	}
+
+	@Test
+	void fromAxisAngleRadMatchesJoml1108EvaluationOrder() {
+		float[][] cases = {
+			{0.31f, -0.77f, 0.56f, 1.23f},
+			{-0.92f, 0.14f, 0.36f, -0.84f},
+			{0.0f, 1.0f, 0.0f, 2.71f},
+			{0.57735026f, 0.57735026f, 0.57735026f, 0.42f}
+		};
+		for (float[] c : cases) {
+			Quaternionf actual = RotationUtils.fromAxisAngleRad(new Quaternionf(), c[0], c[1], c[2], c[3]);
+			float half = c[3] / 2.0f;
+			float sin = org.joml.Math.sin(half);
+			float s = (1.0f / org.joml.Math.sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2])) * sin;
+			assertEquals(Float.floatToIntBits(c[0] * s), Float.floatToIntBits(actual.x));
+			assertEquals(Float.floatToIntBits(c[1] * s), Float.floatToIntBits(actual.y));
+			assertEquals(Float.floatToIntBits(c[2] * s), Float.floatToIntBits(actual.z));
+			assertEquals(Float.floatToIntBits(org.joml.Math.cosFromSin(sin, half)), Float.floatToIntBits(actual.w));
+		}
 	}
 
 	@Test
@@ -1019,7 +1060,6 @@ class RagdollPhysicsTest {
 		RigidBodyPart leftLeg = sim.getParts().get(5);
 		sim.finalizeRestPose();
 
-		// Hit right chest from the front moving toward +Z
 		Vector3f impactDir = new Vector3f(0.0f, 0.05f, 1.0f);
 		Vector3f woundPos = new Vector3f(-0.18f, 1.25f, -0.08f);
 		sim.setInitialVelocity(new Vector3f(0.0f, 0.0f, 1.5f));
@@ -1038,7 +1078,6 @@ class RagdollPhysicsTest {
 		Vector3f lLegAxis = new Vector3f();
 		Vector3f rLegAxis = new Vector3f();
 
-		// Phase 1: first 0.55s (~33 frames) must remain upright, step backward, and clutch with closer arm
 		for (int f = 0; f < 33; f++) {
 			sim.step(1.0f / 60.0f, floor);
 			body.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f), bodyUp).normalize();
@@ -1059,7 +1098,6 @@ class RagdollPhysicsTest {
 		assertTrue(maxArmDiff > 0.35f, "Clutch arm and free balance arm must diverge clearly; maxArmDiff=" + maxArmDiff);
 		assertTrue(maxSpread <= 0.80f, "Legs must never split while staggering; maxSpread=" + maxSpread);
 
-		// Phase 2: let stamina expire and collapse into a limp sleeping corpse
 		for (int f = 0; f < 240; f++) {
 			sim.step(1.0f / 60.0f, floor);
 		}
@@ -1106,7 +1144,6 @@ class RagdollPhysicsTest {
 		sim.addJoint(new RagdollJoint(body, lLeg, new Vector3f(-0.119f, 0.75f, 0.0f), new Vector3f(0.0f, -1.0f, 0.0f), -1.50f, 0.44f, -0.32f, 0.10f, -0.24f, 0.24f, 0.75f, 0.96f));
 		sim.finalizeRestPose();
 
-		// Chest shot on raised-arm zombie: clutch arm must stay near chest height, never flung overhead above head!
 		Vector3f impactDir = new Vector3f(0.0f, 0.0f, 1.0f);
 		Vector3f woundPos = new Vector3f(0.16f, 1.18f, -0.10f);
 		assertTrue(sim.activateActiveStagger(impactDir, woundPos, 1.25f, 77L));
@@ -1128,7 +1165,6 @@ class RagdollPhysicsTest {
 	void activeStaggerAbortsImmediatelyOnCliffDropOrExplosion() {
 		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
 
-		// (a) Cliff drop-off aborts active stagger immediately
 		RagdollSimulation ledgeSim = buildHumanoid(cfg, 0.0f);
 		ledgeSim.finalizeRestPose();
 		WorldCollider narrowLedge = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
@@ -1148,7 +1184,6 @@ class RagdollPhysicsTest {
 		assertFalse(ledgeSim.isActiveStaggering(), "Stepping off a cliff must immediately cancel active stagger");
 		assertTrue(ledgeSim.getRootPart().pos.y < 0.1f, "Mob must fall down off the cliff; y=" + ledgeSim.getRootPart().pos.y);
 
-		// (b) Radial explosion cancels active stagger immediately
 		RagdollSimulation blastSim = buildHumanoid(cfg, 0.0f);
 		blastSim.finalizeRestPose();
 		assertTrue(blastSim.activateActiveStagger(
@@ -1180,7 +1215,6 @@ class RagdollPhysicsTest {
 			}
 		};
 
-		// Shoot chest horizontally toward +Z wall located 1.2m behind the zombie
 		Vector3f hitPoint = new Vector3f(0.0f, 1.32f, -0.05f);
 		Vector3f wallSurface = new Vector3f(0.0f, 1.48f, 1.20f);
 		Vector3f wallNormal = new Vector3f(0.0f, 0.0f, -1.0f);
@@ -1201,11 +1235,9 @@ class RagdollPhysicsTest {
 		assertTrue(body.pos.y > 0.95f, "Wall-pinned corpse must hang elevated on the wall; bodyY=" + body.pos.y);
 		assertTrue(Math.abs(body.pos.z - worldPinPos.z) < 0.25f, "Pinned torso must stay snugly against wall face; z=" + body.pos.z);
 
-		// First melee hit rattles; second hit rips free (tested via separate check before wall break)
 		assertFalse(sim.damageWallPinAndCheckReleased(), "First strike should rattle pinned corpse without detaching yet");
 		assertTrue(sim.isWallPinLocked());
 
-		// Break the supporting wall block — corpse must immediately unpin, wake, and drop to the floor!
 		wallPresent.set(false);
 		sim.step(1.0f / 60.0f, roomWithWall);
 		assertFalse(sim.isPinnedToWall(), "Mining the wall block must immediately release wall pin");

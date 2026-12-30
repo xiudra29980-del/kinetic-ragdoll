@@ -1,0 +1,29 @@
+{
+	"required": true,
+	"minVersion": "0.8",
+	"package": "com.kineticragdoll.client.mixin",
+	"compatibilityLevel": "${java_compat}",
+	${refmap_entry}
+	"client": [
+		"AgeableHierarchicalModelAccessor",
+		"AgeableHierarchicalModelMixin",
+		"AgeableListModelAccessor",
+		"AgeableListModelMixin",
+		"CamelModelMixin",
+		"ClientPacketListenerMixin",
+		"EntityRenderDispatcherMixin",
+		"HierarchicalModelMixin",
+		"ItemInHandLayerMixin",
+		"ListModelMixin",
+		"LivingEntityClientMixin",
+		"LivingEntityRendererAccessor",
+		"LivingEntityRendererMixin",
+		"MinecraftClientMixin",
+		"ModelPartAccessor",
+		"ParticleEngineAccessor",
+		"SingleQuadParticleAccessor"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

@@ -1,0 +1,96 @@
+plugins {
+	id 'java'
+	id 'net.neoforged.moddev'
+	id 'maven-publish'
+}
+
+def mcVersion = stonecutter.current.version
+def isModern = stonecutter.eval(mcVersion, '>=1.21.11')
+
+version = "${property('mod_version')}+${mcVersion}-neoforge"
+group = property('group')
+
+base {
+	archivesName = 'kinetic-ragdoll'
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(21)
+	withSourcesJar()
+}
+
+neoForge {
+	version = "${property('neoforge_version')}"
+
+	runs {
+		client {
+			client()
+			gameDirectory = rootProject.file('run')
+			systemProperty 'neoforge.enabledGameTestNamespaces', 'kinetic_ragdoll'
+		}
+	}
+
+	mods {
+		kinetic_ragdoll {
+			sourceSet sourceSets.main
+		}
+	}
+}
+
+dependencies {
+	testImplementation "org.joml:joml:${property('joml_version')}"
+	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+	useJUnitPlatform()
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	options.release = 21
+}
+
+processResources {
+	def modVer = project.version
+	def nfRange = project.property('neoforge_range')
+	def mcRange = project.property('neoforge_minecraft_range')
+
+	inputs.property 'version', modVer
+	inputs.property 'nfRange', nfRange
+	inputs.property 'mcRange', mcRange
+
+	filesMatching('META-INF/neoforge.mods.toml') {
+		expand(
+			version: modVer,
+			neoforge_range: nfRange,
+			minecraft_range: mcRange
+		)
+	}
+
+	filesMatching(isModern ? 'mixins-modern.json' : 'mixins-legacy.json') {
+		name = 'kinetic_ragdoll.client.mixins.json'
+		expand(
+			java_compat: 'JAVA_21',
+			refmap_entry: ''
+		)
+	}
+}
+
+jar {
+	from(rootProject.file('LICENSE')) {
+		rename { "${it}_kinetic-ragdoll" }
+	}
+}
+
+def collectJars = tasks.register('collectJars', Copy) {
+	dependsOn tasks.named('jar'), tasks.named('sourcesJar')
+	from tasks.named('jar').flatMap { it.archiveFile }
+	from tasks.named('sourcesJar').flatMap { it.archiveFile }
+	into rootProject.layout.buildDirectory.dir('libs')
+}
+
+tasks.named('build').configure {
+	finalizedBy collectJars
+}

@@ -1,0 +1,64 @@
+plugins {
+	id 'dev.kikugie.stonecutter'
+}
+
+stonecutter.active '1.21.11-fabric' /* [SC] DO NOT EDIT */
+
+stonecutter.parameters {
+	def parts = current.project.split('-', 2)
+	def mcVer = parts[0]
+	def loader = parts[1]
+	def isModern = eval(mcVer, '>=1.21.11')
+	def isLegacy = !isModern
+
+	constants.match(loader, 'fabric', 'forge', 'neoforge')
+	constants.put('modern_render', isModern)
+	constants.put('legacy_render', isLegacy)
+
+	files.disable(loader != 'fabric',
+		'**/RagdollModMenuIntegration.java',
+		'**/fabric.mod.json'
+	)
+	files.disable(loader != 'forge',
+		'**/META-INF/mods.toml',
+		'**/pack.mcmeta'
+	)
+	files.disable(loader != 'neoforge',
+		'**/META-INF/neoforge.mods.toml'
+	)
+
+	// Legacy (<=1.21.1) vs Modern (>=1.21.11) rendering bridge separation
+	files.disable(isModern,
+		'**/ModelRigHelper.java',
+		'**/RagdollRenderContext.java',
+		'**/AgeableHierarchicalModelAccessor.java',
+		'**/AgeableHierarchicalModelMixin.java',
+		'**/AgeableListModelAccessor.java',
+		'**/AgeableListModelMixin.java',
+		'**/CamelModelMixin.java',
+		'**/HierarchicalModelMixin.java',
+		'**/ListModelMixin.java',
+		'**/ItemInHandLayerMixin.java',
+		'**/mixins-legacy.json'
+	)
+	files.disable(isLegacy,
+		'**/LivingEntityRenderStateDuck.java',
+		'**/AgeableMobRendererAccessor.java',
+		'**/LevelRendererMixin.java',
+		'**/LivingEntityRenderStateMixin.java',
+		'**/ModelFeatureRendererMixin.java',
+		'**/mixins-modern.json'
+	)
+}
+
+tasks.register('buildAll') {
+	group = 'kinetic-ragdoll'
+	description = 'Builds and tests all 6 Minecraft / loader targets and collects distributable jars into build/libs/'
+	dependsOn stonecutter.tasks.named('build').map { it.values() }
+}
+
+tasks.register('testAll') {
+	group = 'kinetic-ragdoll'
+	description = 'Runs unit tests across all 6 Minecraft / loader targets'
+	dependsOn stonecutter.tasks.named('test').map { it.values() }
+}

@@ -1,0 +1,110 @@
+plugins {
+	id 'java'
+	id 'net.neoforged.moddev.legacyforge'
+	id 'maven-publish'
+}
+
+def mcVersion = stonecutter.current.version
+
+version = "${property('mod_version')}+${mcVersion}-forge"
+group = property('group')
+
+base {
+	archivesName = 'kinetic-ragdoll'
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(17)
+	withSourcesJar()
+}
+
+legacyForge {
+	version = "${property('forge_version')}"
+
+	runs {
+		client {
+			client()
+			gameDirectory = rootProject.file('run')
+			systemProperty 'forge.logging.markers', 'REGISTRIES'
+			systemProperty 'forge.logging.console.level', 'info'
+		}
+	}
+
+	mods {
+		kinetic_ragdoll {
+			sourceSet sourceSets.main
+		}
+	}
+}
+
+mixin {
+	add sourceSets.main, 'kinetic_ragdoll.refmap.json'
+	config 'kinetic_ragdoll.client.mixins.json'
+}
+
+dependencies {
+	annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
+	testImplementation "org.joml:joml:${property('joml_version')}"
+	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+	useJUnitPlatform()
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	options.release = 17
+}
+
+processResources {
+	def modVer = project.version
+	inputs.property 'version', modVer
+
+	filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+		expand(version: modVer)
+	}
+
+	filesMatching('mixins-legacy.json') {
+		name = 'kinetic_ragdoll.client.mixins.json'
+		expand(
+			java_compat: 'JAVA_17',
+			refmap_entry: '"refmap": "kinetic_ragdoll.refmap.json",'
+		)
+	}
+}
+
+jar {
+	archiveClassifier.set('slim')
+	from(rootProject.file('LICENSE')) {
+		rename { "${it}_kinetic-ragdoll" }
+	}
+	manifest {
+		attributes([
+			'Specification-Title'    : 'Kinetic Ragdoll',
+			'Specification-Vendor'   : 'Xiudra',
+			'Specification-Version'  : '1',
+			'Implementation-Title'   : 'kinetic-ragdoll',
+			'Implementation-Version' : project.version,
+			'Implementation-Vendor'  : 'Xiudra',
+			'MixinConfigs'           : 'kinetic_ragdoll.client.mixins.json'
+		])
+	}
+}
+
+tasks.named('reobfJar').configure {
+	archiveClassifier.set('')
+}
+
+def collectJars = tasks.register('collectJars', Copy) {
+	dependsOn tasks.named('reobfJar'), tasks.named('sourcesJar')
+	from tasks.named('reobfJar').flatMap { it.archiveFile }
+	from tasks.named('sourcesJar').flatMap { it.archiveFile }
+	into rootProject.layout.buildDirectory.dir('libs')
+}
+
+tasks.named('build').configure {
+	finalizedBy collectJars
+}

@@ -1,7 +1,11 @@
-# gradle
+# gradle / stonecutter
 
 .gradle/
+.stonecutter/
 build/
+versions/*/build/
+versions/*/.gradle/
+versions/*/run/
 out/
 classes/
 

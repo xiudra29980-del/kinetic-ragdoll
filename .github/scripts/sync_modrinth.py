@@ -89,18 +89,33 @@ def inspect_jar_metadata(jar_path: Path) -> tuple[str | None, str | None]:
     return None, None
 
 
-def parse_version_metadata(release: dict[str, Any], jar_path: Path) -> tuple[str, str, str, str]:
+def parse_version_metadata(release: dict[str, Any], jar_path: Path, multi_jar_release: bool = False) -> tuple[str, str, str, str]:
     """Returns (version_number, mc_version, loader, version_type)."""
     tag = str(release["tag_name"]).strip()
-    version_number = tag[1:] if tag.startswith("v") else tag
+    tag_version = tag[1:] if tag.startswith("v") else tag
     jar_loader, jar_mc = inspect_jar_metadata(jar_path)
 
-    lower_tag = tag.lower()
+    # For unified multi-jar releases (e.g. tag `v1.7.0` with all 6 jars attached),
+    # derive exact Modrinth version_number from the jar filename `kinetic-ragdoll-<version>.jar`.
+    jar_stem = jar_path.stem
+    jar_version: str | None = None
+    m_jar = re.match(r"^kinetic-ragdoll-(.+)$", jar_stem)
+    if m_jar:
+        jar_version = m_jar.group(1).strip()
+
+    if multi_jar_release and jar_version:
+        version_number = jar_version
+    elif "+" not in tag_version and jar_version and "+" in jar_version:
+        version_number = jar_version
+    else:
+        version_number = tag_version
+
+    lower_ref = version_number.lower()
     if jar_loader:
         loader = jar_loader
-    elif lower_tag.endswith("-neoforge") or "+neoforge" in lower_tag:
+    elif lower_ref.endswith("-neoforge") or "+neoforge" in lower_ref:
         loader = "neoforge"
-    elif lower_tag.endswith("-forge") or "+forge" in lower_tag:
+    elif lower_ref.endswith("-forge") or "+forge" in lower_ref:
         loader = "forge"
     else:
         loader = "fabric"
@@ -117,6 +132,7 @@ def parse_version_metadata(release: dict[str, Any], jar_path: Path) -> tuple[str
     if not mc_version:
         raise RuntimeError(f"Could not determine Minecraft game version from tag '{tag}' or jar '{jar_path.name}'")
 
+    lower_tag = tag.lower()
     if "alpha" in lower_tag:
         version_type = "alpha"
     elif release.get("prerelease") or "beta" in lower_tag or "rc" in lower_tag:
@@ -127,7 +143,7 @@ def parse_version_metadata(release: dict[str, Any], jar_path: Path) -> tuple[str
     return version_number, mc_version, loader, version_type
 
 
-def select_primary_jar_asset(release: dict[str, Any]) -> dict[str, Any]:
+def select_playable_jar_assets(release: dict[str, Any]) -> list[dict[str, Any]]:
     assets = release.get("assets") or []
     candidates = [
         a for a in assets
@@ -140,8 +156,8 @@ def select_primary_jar_asset(release: dict[str, Any]) -> dict[str, Any]:
             f"No primary playable .jar asset found on GitHub Release '{release.get('tag_name')}'. "
             f"Found assets: {names}"
         )
-    candidates.sort(key=lambda a: len(str(a.get("name", ""))))
-    return candidates[0]
+    candidates.sort(key=lambda a: str(a.get("name", "")))
+    return candidates
 
 
 def fetch_existing_modrinth_versions(project_id: str, token: str) -> set[str]:
@@ -179,7 +195,7 @@ def sync_single_tag(
     encoded_tag = urllib.parse.quote(tag, safe="")
     release_url = f"{GITHUB_API}/repos/{repo}/releases/tags/{encoded_tag}"
     release: dict[str, Any] = {}
-    asset: dict[str, Any] | None = None
+    assets: list[dict[str, Any]] = []
     max_attempts = int(os.environ.get("ASSET_POLL_ATTEMPTS", "15"))
     poll_interval = float(os.environ.get("ASSET_POLL_INTERVAL_SECONDS", "3"))
     for attempt in range(1, max_attempts + 1):
@@ -189,93 +205,103 @@ def sync_single_tag(
             print(msg)
             return msg
         try:
-            asset = select_primary_jar_asset(release)
+            assets = select_playable_jar_assets(release)
             break
         except RuntimeError:
             if attempt >= max_attempts:
                 raise
             print(f"Waiting for .jar asset upload on release {tag} (attempt {attempt}/{max_attempts})...")
             time.sleep(poll_interval)
-    assert asset is not None
 
-    jar_name = str(asset["name"])
-    download_url = str(asset["browser_download_url"])
+    multi_jar = len(assets) > 1
+    results: list[str] = []
 
     with tempfile.TemporaryDirectory(prefix="modrinth-sync-") as tmp:
         tmp_dir = Path(tmp)
-        jar_path = tmp_dir / jar_name
-        print(f"Downloading {jar_name} from GitHub Release {tag}...")
-        download_file(download_url, jar_path, {"User-Agent": USER_AGENT, "Accept": "application/octet-stream"})
+        for asset in assets:
+            jar_name = str(asset["name"])
+            download_url = str(asset["browser_download_url"])
+            jar_path = tmp_dir / jar_name
+            print(f"Downloading {jar_name} from GitHub Release {tag}...")
+            download_file(download_url, jar_path, {"User-Agent": USER_AGENT, "Accept": "application/octet-stream"})
 
-        version_number, mc_version, loader, version_type = parse_version_metadata(release, jar_path)
-        if version_number in existing_versions:
-            msg = f"Skipped `{version_number}` (MC `{mc_version}`, `{loader}`): already exists on Modrinth."
-            print(msg)
-            return msg
+            version_number, mc_version, loader, version_type = parse_version_metadata(release, jar_path, multi_jar_release=multi_jar)
+            if version_number in existing_versions:
+                msg = f"Skipped `{version_number}` (MC `{mc_version}`, `{loader}`): already exists on Modrinth."
+                print(msg)
+                results.append(msg)
+                continue
 
-        release_title = str(release.get("name") or f"Kinetic Ragdoll {version_number}").strip()
-        changelog = str(release.get("body") or f"Released {tag} from GitHub.").strip()
+            if multi_jar:
+                loader_title = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}.get(loader, loader)
+                release_title = f"Kinetic Ragdoll {version_number} ({loader_title} {mc_version})"
+            else:
+                release_title = str(release.get("name") or f"Kinetic Ragdoll {version_number}").strip()
+            changelog = str(release.get("body") or f"Released {tag} from GitHub.").strip()
 
-        dependencies: list[dict[str, str]] = []
-        if loader == "fabric":
-            dependencies = [
-                {"project_id": FABRIC_API_PROJECT_ID, "dependency_type": "required"},
-                {"project_id": MODMENU_PROJECT_ID, "dependency_type": "optional"},
+            dependencies: list[dict[str, str]] = []
+            if loader == "fabric":
+                dependencies = [
+                    {"project_id": FABRIC_API_PROJECT_ID, "dependency_type": "required"},
+                    {"project_id": MODMENU_PROJECT_ID, "dependency_type": "optional"},
+                ]
+
+            payload = {
+                "name": release_title,
+                "version_number": version_number,
+                "changelog": changelog,
+                "dependencies": dependencies,
+                "game_versions": [mc_version],
+                "version_type": version_type,
+                "loaders": [loader],
+                "featured": version_type == "release",
+                "status": "listed",
+                "project_id": project_id,
+                "file_parts": ["file"],
+                "primary_file": "file",
+            }
+
+            data_path = tmp_dir / f"data-{version_number}.json"
+            data_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+            if dry_run:
+                print(f"[DRY-RUN] Would upload {jar_name} to {MODRINTH_API}/version with metadata:")
+                print(json.dumps(payload, indent=2, ensure_ascii=False))
+                results.append(f"Dry-run OK for `{version_number}` (MC `{mc_version}`, `{loader}`, `{version_type}`, `{jar_name}`).")
+                continue
+
+            cmd = [
+                "curl",
+                "-sS",
+                "--fail-with-body",
+                "-X",
+                "POST",
+                f"{MODRINTH_API}/version",
+                "-H",
+                f"Authorization: {mr_token}",
+                "-H",
+                f"User-Agent: {USER_AGENT}",
+                "-F",
+                f"data=<{data_path}",
+                "-F",
+                f"file=@{jar_path};type=application/java-archive",
             ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"Modrinth upload failed for {version_number} (exit {res.returncode}):\n"
+                    f"stdout: {res.stdout}\nstderr: {res.stderr}"
+                )
 
-        payload = {
-            "name": release_title,
-            "version_number": version_number,
-            "changelog": changelog,
-            "dependencies": dependencies,
-            "game_versions": [mc_version],
-            "version_type": version_type,
-            "loaders": [loader],
-            "featured": version_type == "release",
-            "status": "listed",
-            "project_id": project_id,
-            "file_parts": ["file"],
-            "primary_file": "file",
-        }
+            created = json.loads(res.stdout)
+            ver_id = created.get("id", "unknown")
+            existing_versions.add(version_number)
+            ver_url = f"https://modrinth.com/mod/{project_id}/version/{ver_id}"
+            msg = f"Published `{version_number}` (MC `{mc_version}`, `{loader}`, `{version_type}`) -> {ver_url}"
+            print(msg)
+            results.append(msg)
 
-        data_path = tmp_dir / "data.json"
-        data_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-
-        if dry_run:
-            print(f"[DRY-RUN] Would upload {jar_name} to {MODRINTH_API}/version with metadata:")
-            print(json.dumps(payload, indent=2, ensure_ascii=False))
-            return f"Dry-run OK for `{version_number}` (MC `{mc_version}`, `{loader}`, `{version_type}`, `{jar_name}`)."
-
-        cmd = [
-            "curl",
-            "-sS",
-            "--fail-with-body",
-            "-X",
-            "POST",
-            f"{MODRINTH_API}/version",
-            "-H",
-            f"Authorization: {mr_token}",
-            "-H",
-            f"User-Agent: {USER_AGENT}",
-            "-F",
-            f"data=<{data_path}",
-            "-F",
-            f"file=@{jar_path};type=application/java-archive",
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"Modrinth upload failed for {version_number} (exit {res.returncode}):\n"
-                f"stdout: {res.stdout}\nstderr: {res.stderr}"
-            )
-
-        created = json.loads(res.stdout)
-        ver_id = created.get("id", "unknown")
-        existing_versions.add(version_number)
-        ver_url = f"https://modrinth.com/mod/{project_id}/version/{ver_id}"
-        msg = f"Published `{version_number}` (MC `{mc_version}`, `{loader}`, `{version_type}`) -> {ver_url}"
-        print(msg)
-        return msg
+    return "\n  - ".join(results)
 
 
 def main() -> int:

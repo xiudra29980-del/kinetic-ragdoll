@@ -1,0 +1,108 @@
+plugins {
+	id 'net.fabricmc.fabric-loom-remap'
+	id 'maven-publish'
+}
+
+def mcVersion = stonecutter.current.version
+def javaVer = stonecutter.eval(mcVersion, '>=1.21') ? 21 : 17
+def isModern = stonecutter.eval(mcVersion, '>=1.21.11')
+
+version = "${property('mod_version')}+${mcVersion}"
+group = property('group')
+
+base {
+	archivesName = 'kinetic-ragdoll'
+}
+
+repositories {
+	maven {
+		name = 'Modrinth'
+		url = 'https://api.modrinth.com/maven'
+	}
+}
+
+loom {
+	mods {
+		kinetic_ragdoll {
+			sourceSet sourceSets.main
+		}
+	}
+	runConfigs.configureEach {
+		ideConfigGenerated = true
+		runDir = '../../run'
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${mcVersion}"
+	mappings loom.officialMojangMappings()
+	modImplementation "net.fabricmc:fabric-loader:${property('fabric_loader_version')}"
+	modImplementation "net.fabricmc.fabric-api:fabric-api:${property('fabric_api_version')}"
+	modCompileOnly "maven.modrinth:modmenu:${property('modmenu_version')}"
+
+	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+	useJUnitPlatform()
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(javaVer)
+	withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	options.release = javaVer
+}
+
+processResources {
+	def modVer = project.version
+	def mcRange = project.property('fabric_minecraft_range')
+	def fapiRange = project.property('fabric_api_range')
+	def floaderRange = project.property('fabric_loader_range')
+	def javaCompat = "JAVA_${javaVer}"
+
+	inputs.property 'version', modVer
+	inputs.property 'mcRange', mcRange
+	inputs.property 'fapiRange', fapiRange
+	inputs.property 'floaderRange', floaderRange
+	inputs.property 'javaVer', javaVer
+
+	filesMatching('fabric.mod.json') {
+		expand(
+			version: modVer,
+			minecraft_range: mcRange,
+			fabric_api_range: fapiRange,
+			fabric_loader_range: floaderRange,
+			java_version: javaVer
+		)
+	}
+
+	filesMatching(isModern ? 'mixins-modern.json' : 'mixins-legacy.json') {
+		name = 'kinetic_ragdoll.client.mixins.json'
+		expand(
+			java_compat: javaCompat,
+			refmap_entry: ''
+		)
+	}
+}
+
+jar {
+	from(rootProject.file('LICENSE')) {
+		rename { "${it}_kinetic-ragdoll" }
+	}
+}
+
+def collectJars = tasks.register('collectJars', Copy) {
+	dependsOn tasks.named('remapJar'), tasks.named('remapSourcesJar')
+	from tasks.named('remapJar').flatMap { it.archiveFile }
+	from tasks.named('remapSourcesJar').flatMap { it.archiveFile }
+	into rootProject.layout.buildDirectory.dir('libs')
+}
+
+tasks.named('build').configure {
+	finalizedBy collectJars
+}

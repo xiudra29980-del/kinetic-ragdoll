@@ -3,7 +3,7 @@
 	"id": "kinetic_ragdoll",
 	"version": "${version}",
 	"name": "Kinetic Ragdoll",
-	"description": "Replaces NPC death animations with heavy Source-Engine and Euphoria-inspired articulated ragdoll physics, featuring toggleable combat/explosion blood mist, dynamic spreading blood pools, live & corpse arrow sticking, weapon disarming, species-accurate gibbing, and weighted impact audio.",
+	"description": "Replaces NPC death animations with heavy Source-Engine and Euphoria-inspired articulated ragdoll physics, featuring GTA IV-style active dying stagger, Half-Life 2 arrow wall-pinning, toggleable combat/explosion blood mist, dynamic spreading blood pools, live & corpse arrow sticking, weapon disarming, species-accurate gibbing, and weighted impact audio.",
 	"authors": [
 		"Xiudra"
 	],
@@ -33,9 +33,9 @@
 		}
 	],
 	"depends": {
-		"fabricloader": ">=0.18.0",
-		"minecraft": "~1.21.11",
-		"java": ">=21",
-		"fabric-api": ">=0.141.1"
+		"fabricloader": "${fabric_loader_range}",
+		"minecraft": "${minecraft_range}",
+		"java": ">=${java_version}",
+		"fabric-api": "${fabric_api_range}"
 	}
 }

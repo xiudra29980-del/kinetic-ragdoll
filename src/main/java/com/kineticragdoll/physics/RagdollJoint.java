@@ -279,13 +279,14 @@ public final class RagdollJoint {
 				float rz = sx * this.swingAxisXLocal.z + sz * this.swingAxisZLocal.z;
 				float ang = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
 				if (ang > 1e-5f) {
-					clampedSwingQ.fromAxisAngleRad(rx / ang, ry / ang, rz / ang, ang);
+					RotationUtils.fromAxisAngleRad(clampedSwingQ, rx / ang, ry / ang, rz / ang, ang);
 				}
 			} else {
 				clampedSwingQ.set(this.qSwing);
 			}
 
-			Quaternionf clampedTwistQ = new Quaternionf().fromAxisAngleRad(
+			Quaternionf clampedTwistQ = RotationUtils.fromAxisAngleRad(
+				new Quaternionf(),
 				this.twistAxisLocal.x,
 				this.twistAxisLocal.y,
 				this.twistAxisLocal.z,

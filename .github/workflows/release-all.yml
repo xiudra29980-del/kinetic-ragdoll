@@ -1,0 +1,121 @@
+# Unified 6-target release pipeline.
+# Push a single version tag (e.g. `v1.7.0`) or trigger via Actions -> Run workflow
+# to build & test all 6 targets in parallel, publish one GitHub Release containing
+# all 6 playable JARs, and auto-sync all 6 versions to Modrinth.
+
+name: Release All 6 Targets
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.7.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as prerelease / beta"
+        required: false
+        default: false
+        type: boolean
+      dry_run_modrinth:
+        description: "Validate Modrinth metadata without uploading"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-matrix:
+    name: Build (${{ matrix.target }})
+    if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '+')
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        target:
+          - 1.20.1-fabric
+          - 1.20.1-forge
+          - 1.21.1-fabric
+          - 1.21.1-neoforge
+          - 1.21.11-fabric
+          - 1.21.11-neoforge
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Build and test ${{ matrix.target }}
+        run: ./gradlew :${{ matrix.target }}:build --no-daemon
+
+      - name: Upload built JARs
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: build/libs/*.jar
+
+  publish-release:
+    name: Publish GitHub Release & Sync Modrinth
+    needs: build-matrix
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Download all 6 target artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: build/libs
+
+      - name: Verify all 6 playable JARs exist
+        run: |
+          ls -lh build/libs/
+          python3 scripts/verify_and_deploy_all.py --skip-build --skip-junit --no-deploy
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || 'false' }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" build/libs/*.jar --clobber
+          else
+            FLAGS="--generate-notes"
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              FLAGS="$FLAGS --prerelease"
+            fi
+            gh release create "$TAG_NAME" build/libs/*.jar --title "Kinetic Ragdoll ${TAG_NAME}" $FLAGS
+          fi
+
+      - name: Auto-sync all 6 versions to Modrinth
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          MODRINTH_PROJECT_ID: hr2or9Oj
+          RELEASE_TAGS: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run_modrinth || 'false' }}
+        run: python3 .github/scripts/sync_modrinth.py
