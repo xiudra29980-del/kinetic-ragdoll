@@ -34,26 +34,32 @@ jobs:
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v6
 
-      - name: Setup JDK 17 (for 1.20.1 targets)
+      - name: Setup JDK 17 (1.20.1 toolchain)
         uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup JDK 21 (Gradle runtime + 1.21.x targets)
+      - name: Setup JDK 21 (1.21.x toolchain)
         uses: actions/setup-java@v5
         with:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Setup JDK 25 (Gradle + Stonecutter runtime)
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
       - name: Setup Gradle caching
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
       - name: Build and unit-test ${{ matrix.target }}
-        run: ./gradlew :${{ matrix.target }}:build --no-daemon
+        run: ./gradlew :${{ matrix.target }}:build --no-daemon -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_21_X64,JAVA_HOME_25_X64
 
       - name: Verify JAR artifact produced
         run: ls -lh ${{ matrix.jar_glob }}
