@@ -2,6 +2,28 @@
 
 All notable changes to **Kinetic Ragdoll** are documented in this file.
 
+## [1.7.0] - 2027-01-02 (Unified 6-Target Release: Fabric / Forge / NeoForge × 1.20.1 / 1.21.1 / 1.21.11)
+### Added
+- **Heavy Corpse Grab & Drag (`G` Key)**: Hold `G` to grab and drag any corpse limb or detached bone with mass-scaled physics (light bones lift & toss with Left-Click; humanoids and armored corpses scrape heavily across terrain with friction sounds and blood trails; Iron Golems resist lifting; wall-pinned corpses can be pulled free). Corpse despawn timers pause while dragging and reset cleanly upon release.
+- **True Anatomical Skeleton Collapse**: Severs a skeleton's real articulated joints so its own model skull, ribcage, arms, and legs (preserving armor, Stray robes, Bogged moss, and stuck arrows) scatter apart with 7–9 extra rattling bone shards, bone dust, and cascading multi-pitch bone clatter audio. Hitting an individual fallen bone imparts impulse strictly to that single bone.
+- **Live & Corpse Surface Wound Decals**: Melee slashes and arrow impacts project pixel-art wound marks flush onto struck limb faces (strictly clamped within thin arms/legs with zero overhang), transferring seamlessly from living mobs onto ragdolls on death—including blood-tinted slashes & punctures on fleshy mobs, pale chipped bone cracks on skeletons, and dark metallic gouges on Iron Golems.
+- **Lava Sparks, Fire & Viscous Sinking**: Corpses entering lava burst with lava sparks, flames, and smoke, ignite (also inheriting burning state from mobs killed on fire), and sink slowly through thick molten lava; entering water extinguishes burning corpses immediately with steam.
+- **Weighted Sweeping Edge / Knockback / Crit / Axe / Mace Launch**: Mass-resisted, low-arc Source-style heavy strike launches with capped angular velocity.
+- **Spider Belly-Up Death Curl**: Dead spiders flip cleanly onto their back and curl all 8 legs into an organic fanned posture.
+- **Unified Stonecutter Single-Source Architecture**: Consolidated all 6 targets (`1.20.1-fabric`, `1.20.1-forge`, `1.21.1-fabric`, `1.21.1-neoforge`, `1.21.11-fabric`, `1.21.11-neoforge`) into a single codebase verified by 32 JUnit physics & geometry tests per target.
+
+### Fixed
+- **Pig Table-Stand Fix**: Added dedicated `RigArchetype.PIG` detection (fixing rotated `QuadrupedModel` torso classification) and stubby-leg lateral collapse so dead pigs reliably flop onto their flank instead of freezing upright on 4 legs.
+
+## [1.6.0] - 2026-12-30 (Fabric / Forge / NeoForge × 1.20.1 / 1.21.1 / 1.21.11)
+### Added
+- **Forge 1.20.1 & NeoForge 1.21.1 / 1.21.11 Ports**: Full multi-loader support alongside Fabric `1.20.1`, `1.21.1`, and `1.21.11` with 100% physics parity.
+- **GTA IV-Style Active Dying Stagger**: Configurable chance for mortally wounded humanoids to stumble backward while clutching their wound before collapsing limp.
+- **Half-Life 2 Arrow Wall-Pinning**: Lethal or post-mortem arrow shots near vertical walls pin the struck limb/head/torso onto the wall face until bashed free or the wall block is broken.
+
+### Fixed
+- **Unified Zero-Bounce XPBD Contact & Joint Seam Resolver**: Eliminated mid-collapse floor seam pops and sealed bent hip cracks across all versions without mutating physical joint trajectories.
+
 ## [1.5.2+1.21.11] - 2026-12-25
 ### Fixed
 - **Restored `1.5.0` Soft Physics Globally + Pillager-Only Arm Clipping Fix**: Reverted `RagdollJoint` and `ModelRigExtractor` back to `v1.5.0+1.21.11`'s soft live-pose joint behavior for all mobs, scoping the neutral-pose shoulder reference + `0.18 rad` inward arm limit strictly to `Pillager` `ARM` joints (`entity instanceof Pillager`) so every other mob keeps its full organic softness while Pillager crossbow-aim arms never clip into the torso.
