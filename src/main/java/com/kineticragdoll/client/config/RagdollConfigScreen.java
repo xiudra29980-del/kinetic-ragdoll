@@ -118,7 +118,15 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		);
 		this.list.addSmall(
 			floatSlider("kinetic_ragdoll.option.active_stagger_duration", 0.5, 2.5, 0.05, "%.2fs", () -> (double) cfg.activeStaggerDuration, val -> cfg.activeStaggerDuration = val.floatValue()),
-			null
+			boolButton("kinetic_ragdoll.option.spider_curl", () -> cfg.spiderDeathCurlEnabled, val -> cfg.spiderDeathCurlEnabled = val)
+		);
+		this.list.addSmall(
+			boolButton("kinetic_ragdoll.option.skeleton_collapse", () -> cfg.skeletonCollapseEnabled, val -> cfg.skeletonCollapseEnabled = val),
+			floatSlider("kinetic_ragdoll.option.skeleton_collapse_chance", 0.0, 1.0, 0.05, "%.0f%%", () -> (double) cfg.skeletonCollapseChance, val -> cfg.skeletonCollapseChance = val.floatValue(), true)
+		);
+		this.list.addSmall(
+			boolButton("kinetic_ragdoll.option.heavy_weapon_launch", () -> cfg.heavyWeaponLaunchEnabled, val -> cfg.heavyWeaponLaunchEnabled = val),
+			boolButton("kinetic_ragdoll.option.lava_burn", () -> cfg.lavaBurnEnabled, val -> cfg.lavaBurnEnabled = val)
 		);
 
 		// Section 2: Blood Mist, Pools & Half-Life Gibbing
@@ -145,7 +153,7 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		);
 		this.list.addSmall(
 			floatSlider("kinetic_ragdoll.option.gib_explosion_dist", 1.5, 10.0, 0.2, "%.1fm", () -> (double) cfg.gibExplosionMaxDist, val -> cfg.gibExplosionMaxDist = val.floatValue()),
-			null
+			boolButton("kinetic_ragdoll.option.wound_decals", () -> cfg.woundDecalsEnabled, val -> cfg.woundDecalsEnabled = val)
 		);
 
 		// Section 3: Interactions, Weapons, Arrows & Audio
@@ -161,6 +169,10 @@ public final class RagdollConfigScreen extends OptionsSubScreen {
 		this.list.addSmall(
 			boolButton("kinetic_ragdoll.option.wall_pin_enabled", () -> cfg.wallPinEnabled, val -> cfg.wallPinEnabled = val),
 			floatSlider("kinetic_ragdoll.option.wall_pin_dist", 0.8, 5.0, 0.2, "%.1fm", () -> (double) cfg.wallPinMaxDist, val -> cfg.wallPinMaxDist = val.floatValue())
+		);
+		this.list.addSmall(
+			boolButton("kinetic_ragdoll.option.corpse_grab", () -> cfg.corpseGrabEnabled, val -> cfg.corpseGrabEnabled = val),
+			floatSlider("kinetic_ragdoll.option.corpse_grab_strength", 0.5, 2.0, 0.05, "%.2fx", () -> (double) cfg.corpseGrabStrength, val -> cfg.corpseGrabStrength = val.floatValue())
 		);
 		this.list.addSmall(
 			boolButton("kinetic_ragdoll.option.push_corpses", () -> cfg.playerPushCorpses, val -> cfg.playerPushCorpses = val),

@@ -653,6 +653,86 @@ public final class BloodParticleEffects {
 		}
 	}
 
+	public static void spawnLavaSplash(ClientLevel level, Vector3f pos, float speed) {
+		if (level == null) {
+			return;
+		}
+		RandomSource rng = level.random;
+		int sparkCount = Math.min(24, 9 + Math.round(speed * 1.8f));
+		for (int i = 0; i < sparkCount; i++) {
+			double ox = (rng.nextDouble() - 0.5) * 0.65;
+			double oz = (rng.nextDouble() - 0.5) * 0.65;
+			level.addParticle(ParticleTypes.LAVA, pos.x + ox, pos.y + 0.14, pos.z + oz, ox * 0.35, 0.12 + rng.nextDouble() * 0.25, oz * 0.35);
+		}
+		int flameCount = Math.min(18, 7 + Math.round(speed * 1.4f));
+		for (int i = 0; i < flameCount; i++) {
+			double ox = (rng.nextDouble() - 0.5) * 0.60;
+			double oz = (rng.nextDouble() - 0.5) * 0.60;
+			double vx = ox * (0.16 + rng.nextDouble() * 0.22);
+			double vy = 0.06 + rng.nextDouble() * 0.14;
+			double vz = oz * (0.16 + rng.nextDouble() * 0.22);
+			level.addParticle(ParticleTypes.FLAME, pos.x + ox, pos.y + 0.16, pos.z + oz, vx, vy, vz);
+		}
+		int smokeCount = Math.min(12, 4 + Math.round(speed * 0.9f));
+		for (int i = 0; i < smokeCount; i++) {
+			double ox = (rng.nextDouble() - 0.5) * 0.55;
+			double oz = (rng.nextDouble() - 0.5) * 0.55;
+			level.addParticle(ParticleTypes.LARGE_SMOKE, pos.x + ox, pos.y + 0.20, pos.z + oz, (rng.nextDouble() - 0.5) * 0.04, 0.06 + rng.nextDouble() * 0.06, (rng.nextDouble() - 0.5) * 0.04);
+		}
+	}
+
+	public static void spawnBurningCorpseFlames(ClientLevel level, Vector3f partPos, boolean inLava) {
+		if (level == null) {
+			return;
+		}
+		RandomSource rng = level.random;
+		int flames = inLava ? 2 : 1;
+		for (int i = 0; i < flames; i++) {
+			double ox = (rng.nextDouble() - 0.5) * 0.38;
+			double oy = rng.nextDouble() * 0.22;
+			double oz = (rng.nextDouble() - 0.5) * 0.38;
+			level.addParticle(
+				rng.nextFloat() < 0.65f ? ParticleTypes.FLAME : ParticleTypes.SMALL_FLAME,
+				partPos.x + ox, partPos.y + oy, partPos.z + oz,
+				(rng.nextDouble() - 0.5) * 0.025,
+				0.035 + rng.nextDouble() * 0.045,
+				(rng.nextDouble() - 0.5) * 0.025
+			);
+		}
+		if (rng.nextFloat() < (inLava ? 0.65f : 0.42f)) {
+			level.addParticle(
+				inLava ? ParticleTypes.LARGE_SMOKE : ParticleTypes.SMOKE,
+				partPos.x + (rng.nextDouble() - 0.5) * 0.36,
+				partPos.y + 0.14 + rng.nextDouble() * 0.18,
+				partPos.z + (rng.nextDouble() - 0.5) * 0.36,
+				(rng.nextDouble() - 0.5) * 0.02,
+				0.045 + rng.nextDouble() * 0.04,
+				(rng.nextDouble() - 0.5) * 0.02
+			);
+		}
+		if (inLava && rng.nextFloat() < 0.28f) {
+			level.addParticle(
+				ParticleTypes.LAVA,
+				partPos.x + (rng.nextDouble() - 0.5) * 0.42,
+				partPos.y + 0.12,
+				partPos.z + (rng.nextDouble() - 0.5) * 0.42,
+				0.0, 0.08, 0.0
+			);
+		}
+	}
+
+	public static void spawnExtinguishSteam(ClientLevel level, Vector3f pos) {
+		if (level == null) {
+			return;
+		}
+		RandomSource rng = level.random;
+		for (int i = 0; i < 12; i++) {
+			double ox = (rng.nextDouble() - 0.5) * 0.55;
+			double oz = (rng.nextDouble() - 0.5) * 0.55;
+			level.addParticle(ParticleTypes.CLOUD, pos.x + ox, pos.y + 0.18 + rng.nextDouble() * 0.25, pos.z + oz, (rng.nextDouble() - 0.5) * 0.04, 0.06 + rng.nextDouble() * 0.06, (rng.nextDouble() - 0.5) * 0.04);
+		}
+	}
+
 	public static void spawnUnderwaterBloodCloud(ClientLevel level, BloodProfile profile, Vector3f pos) {
 		if (level == null || !profile.hasBlood()) {
 			return;

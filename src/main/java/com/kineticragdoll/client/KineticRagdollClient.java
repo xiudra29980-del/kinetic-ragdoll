@@ -77,8 +77,14 @@ public class KineticRagdollClient
 	private static KeyMapping.Category keyCategory;
 //?}
 	private static KeyMapping openMenuKey;
+	private static KeyMapping grabCorpseKey;
 	private static boolean pendingOpenConfigScreen;
 	private static ClientLevel lastWorld;
+
+	public static boolean isGrabKeyDown() {
+		Minecraft mc = Minecraft.getInstance();
+		return grabCorpseKey != null && grabCorpseKey.isDown() && mc.screen == null;
+	}
 
 //? if fabric {
 	@Override
@@ -92,10 +98,20 @@ public class KineticRagdollClient
 			GLFW.GLFW_KEY_K,
 			keyCategory
 		));
+		grabCorpseKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+			"key.kinetic_ragdoll.grab_corpse",
+			GLFW.GLFW_KEY_G,
+			keyCategory
+		));
 		//?} else {
 		/*openMenuKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 			"key.kinetic_ragdoll.open_menu",
 			GLFW.GLFW_KEY_K,
+			"key.category.kinetic_ragdoll.main"
+		));
+		grabCorpseKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+			"key.kinetic_ragdoll.grab_corpse",
+			GLFW.GLFW_KEY_G,
 			"key.category.kinetic_ragdoll.main"
 		));
 		*///?}
@@ -155,6 +171,11 @@ public class KineticRagdollClient
 			GLFW.GLFW_KEY_K,
 			"key.category.kinetic_ragdoll.main"
 		);
+		grabCorpseKey = new KeyMapping(
+			"key.kinetic_ragdoll.grab_corpse",
+			GLFW.GLFW_KEY_G,
+			"key.category.kinetic_ragdoll.main"
+		);
 
 		modEventBus.addListener(KineticRagdollClient::onRegisterKeyMappings);
 		ModLoadingContext.get().registerExtensionPoint(
@@ -173,6 +194,7 @@ public class KineticRagdollClient
 
 	private static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
 		event.register(openMenuKey);
+		event.register(grabCorpseKey);
 	}
 
 	private static void onClientTick(TickEvent.ClientTickEvent event) {
@@ -232,6 +254,11 @@ public class KineticRagdollClient
 			GLFW.GLFW_KEY_K,
 			keyCategory
 		);
+		grabCorpseKey = new KeyMapping(
+			"key.kinetic_ragdoll.grab_corpse",
+			GLFW.GLFW_KEY_G,
+			keyCategory
+		);
 
 		modEventBus.addListener(KineticRagdollClient::onRegisterKeyMappings);
 		modContainer.registerExtensionPoint(
@@ -250,6 +277,7 @@ public class KineticRagdollClient
 	private static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
 		event.registerCategory(keyCategory);
 		event.register(openMenuKey);
+		event.register(grabCorpseKey);
 	}
 
 	private static void onClientTickPost(ClientTickEvent.Post event) {
@@ -281,6 +309,11 @@ public class KineticRagdollClient
 			GLFW.GLFW_KEY_K,
 			"key.category.kinetic_ragdoll.main"
 		);
+		grabCorpseKey = new KeyMapping(
+			"key.kinetic_ragdoll.grab_corpse",
+			GLFW.GLFW_KEY_G,
+			"key.category.kinetic_ragdoll.main"
+		);
 
 		modEventBus.addListener(KineticRagdollClient::onRegisterKeyMappings);
 		modContainer.registerExtensionPoint(
@@ -299,6 +332,7 @@ public class KineticRagdollClient
 
 	private static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
 		event.register(openMenuKey);
+		event.register(grabCorpseKey);
 	}
 
 	private static void onClientTickPost(ClientTickEvent.Post event) {

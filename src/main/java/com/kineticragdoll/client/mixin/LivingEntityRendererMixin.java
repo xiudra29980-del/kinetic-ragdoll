@@ -39,7 +39,7 @@ public abstract class LivingEntityRendererMixin<T extends LivingEntity, S extend
 		if (state instanceof LivingEntityRenderStateDuck duck) {
 			RagdollConfig cfg = RagdollConfig.get();
 			boolean eligible = cfg.enabled
-				&& cfg.stuckArrowsEnabled
+				&& (cfg.stuckArrowsEnabled || cfg.woundDecalsEnabled)
 				&& !(entity instanceof Player)
 				&& !entity.isDeadOrDying()
 				&& entity.deathTime == 0
@@ -95,22 +95,37 @@ public abstract class LivingEntityRendererMixin<T extends LivingEntity, S extend
 			return;
 		}
 		RagdollConfig cfg = RagdollConfig.get();
-		if (!cfg.enabled || !cfg.stuckArrowsEnabled) {
+		if (!cfg.enabled || (!cfg.stuckArrowsEnabled && !cfg.woundDecalsEnabled)) {
 			return;
 		}
 		RagdollManager manager = RagdollManager.getInstance();
-		if (!manager.hasArrowsForEntity(entityId)) {
+		boolean renderArrows = cfg.stuckArrowsEnabled && manager.hasArrowsForEntity(entityId);
+		boolean renderWounds = cfg.woundDecalsEnabled && manager.hasWoundsForEntity(entityId);
+		if (!renderArrows && !renderWounds) {
 			return;
 		}
 		this.model.setupAnim(state);
-		manager.bindAndRenderLiveArrows(
-			entityId,
-			(LivingEntityRenderer<T, S, M>) (Object) this,
-			this.model,
-			state,
-			poseStack,
-			submitNodeCollector
-		);
+		if (renderArrows) {
+			manager.bindAndRenderLiveArrows(
+				entityId,
+				(LivingEntityRenderer<T, S, M>) (Object) this,
+				this.model,
+				state,
+				poseStack,
+				submitNodeCollector
+			);
+		}
+		if (renderWounds) {
+			manager.bindAndRenderLiveWounds(
+				entityId,
+				(LivingEntityRenderer<T, S, M>) (Object) this,
+				this.model,
+				state,
+				poseStack,
+				submitNodeCollector,
+				cfg.bloodEnabled
+			);
+		}
 	}
 
 	@Inject(method = "getShadowRadius(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;)F", at = @At("HEAD"), cancellable = true)
@@ -191,22 +206,38 @@ public abstract class LivingEntityRendererMixin<T extends LivingEntity, S extend
 			return;
 		}
 		RagdollConfig cfg = RagdollConfig.get();
-		if (!cfg.enabled || !cfg.stuckArrowsEnabled) {
+		if (!cfg.enabled || (!cfg.stuckArrowsEnabled && !cfg.woundDecalsEnabled)) {
 			return;
 		}
 		RagdollManager manager = RagdollManager.getInstance();
-		if (!manager.hasArrowsForEntity(entity.getId()) || !manager.shouldRagdoll(entity)) {
+		boolean renderArrows = cfg.stuckArrowsEnabled && manager.hasArrowsForEntity(entity.getId());
+		boolean renderWounds = cfg.woundDecalsEnabled && manager.hasWoundsForEntity(entity.getId());
+		if ((!renderArrows && !renderWounds) || !manager.shouldRagdoll(entity)) {
 			return;
 		}
-		manager.bindAndRenderLiveArrows(
-			entity,
-			(LivingEntityRenderer<T, M>) (Object) this,
-			this.model,
-			poseStack,
-			bufferSource,
-			packedLight,
-			partialTick
-		);
+		if (renderArrows) {
+			manager.bindAndRenderLiveArrows(
+				entity,
+				(LivingEntityRenderer<T, M>) (Object) this,
+				this.model,
+				poseStack,
+				bufferSource,
+				packedLight,
+				partialTick
+			);
+		}
+		if (renderWounds) {
+			manager.bindAndRenderLiveWounds(
+				entity,
+				(LivingEntityRenderer<T, M>) (Object) this,
+				this.model,
+				poseStack,
+				bufferSource,
+				packedLight,
+				partialTick,
+				cfg.bloodEnabled
+			);
+		}
 	}*/
 //?}
 	//? if legacy_render && >=1.21 {

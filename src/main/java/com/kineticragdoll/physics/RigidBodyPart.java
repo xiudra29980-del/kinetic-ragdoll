@@ -48,6 +48,8 @@ public final class RigidBodyPart {
 	public boolean sleeping;
 	public boolean inWater;
 	public boolean wasInWater;
+	public boolean inLava;
+	public boolean wasInLava;
 	public float lastImpactSpeed;
 
 	// Per-substep bookkeeping for unilateral XPBD positional-projection pop suppression

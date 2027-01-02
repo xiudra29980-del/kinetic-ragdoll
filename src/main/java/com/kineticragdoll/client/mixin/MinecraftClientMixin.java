@@ -38,6 +38,16 @@ public class MinecraftClientMixin {
 		if (this.player == null || this.hitResult == null) {
 			return;
 		}
+		if (RagdollManager.getInstance().isDraggingCorpse()) {
+			if (RagdollManager.getInstance().heaveAndReleaseDraggedCorpse(this.player)) {
+				this.player.resetAttackStrengthTicker();
+				if (!this.player.isSpectator()) {
+					this.player.swing(InteractionHand.MAIN_HAND);
+				}
+				cir.setReturnValue(false);
+				return;
+			}
+		}
 		HitResult.Type type = this.hitResult.getType();
 		if (type == HitResult.Type.ENTITY) {
 			if (this.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof LivingEntity target) {

@@ -39,10 +39,17 @@ public final class RagdollConfig {
 	public boolean activeStaggerEnabled = true;
 	public float activeStaggerChance = 0.32f;
 	public float activeStaggerDuration = 1.35f;
+	public boolean spiderDeathCurlEnabled = true;
+	public boolean skeletonCollapseEnabled = true;
+	public float skeletonCollapseChance = 0.75f;
+	public boolean heavyWeaponLaunchEnabled = true;
+	public boolean lavaBurnEnabled = true;
 
 	public boolean suppressDeathPoof = true;
 	public boolean disableDeathRedOverlay = true;
 	public boolean playerPushCorpses = true;
+	public boolean corpseGrabEnabled = true;
+	public float corpseGrabStrength = 1.00f;
 	public boolean corpseMeleeInteraction = true;
 	public boolean corpseExplosionInteraction = true;
 	public boolean impactSounds = true;
@@ -56,6 +63,7 @@ public final class RagdollConfig {
 	public float bloodPoolMaxRadius = 0.68f;
 	public float bloodBleedDurationSeconds = 4.80f;
 	public boolean realisticMobBloodColors = true;
+	public boolean woundDecalsEnabled = true;
 
 	public boolean disarmOnDeath = true;
 	public float disarmChance = 0.80f;
@@ -109,9 +117,16 @@ public final class RagdollConfig {
 		this.activeStaggerEnabled = defaults.activeStaggerEnabled;
 		this.activeStaggerChance = defaults.activeStaggerChance;
 		this.activeStaggerDuration = defaults.activeStaggerDuration;
+		this.spiderDeathCurlEnabled = defaults.spiderDeathCurlEnabled;
+		this.skeletonCollapseEnabled = defaults.skeletonCollapseEnabled;
+		this.skeletonCollapseChance = defaults.skeletonCollapseChance;
+		this.heavyWeaponLaunchEnabled = defaults.heavyWeaponLaunchEnabled;
+		this.lavaBurnEnabled = defaults.lavaBurnEnabled;
 		this.suppressDeathPoof = defaults.suppressDeathPoof;
 		this.disableDeathRedOverlay = defaults.disableDeathRedOverlay;
 		this.playerPushCorpses = defaults.playerPushCorpses;
+		this.corpseGrabEnabled = defaults.corpseGrabEnabled;
+		this.corpseGrabStrength = defaults.corpseGrabStrength;
 		this.corpseMeleeInteraction = defaults.corpseMeleeInteraction;
 		this.corpseExplosionInteraction = defaults.corpseExplosionInteraction;
 		this.impactSounds = defaults.impactSounds;
@@ -124,6 +139,7 @@ public final class RagdollConfig {
 		this.bloodPoolMaxRadius = defaults.bloodPoolMaxRadius;
 		this.bloodBleedDurationSeconds = defaults.bloodBleedDurationSeconds;
 		this.realisticMobBloodColors = defaults.realisticMobBloodColors;
+		this.woundDecalsEnabled = defaults.woundDecalsEnabled;
 		this.disarmOnDeath = defaults.disarmOnDeath;
 		this.disarmChance = defaults.disarmChance;
 		this.stuckArrowsEnabled = defaults.stuckArrowsEnabled;
@@ -200,6 +216,8 @@ public final class RagdollConfig {
 		this.deathImpulseMultiplier = Math.max(0.2f, Math.min(4.0f, this.deathImpulseMultiplier));
 		this.activeStaggerChance = Math.max(0.0f, Math.min(1.0f, this.activeStaggerChance));
 		this.activeStaggerDuration = Math.max(0.5f, Math.min(2.5f, this.activeStaggerDuration));
+		this.skeletonCollapseChance = Math.max(0.0f, Math.min(1.0f, this.skeletonCollapseChance));
+		this.corpseGrabStrength = Math.max(0.5f, Math.min(2.0f, this.corpseGrabStrength));
 		this.bloodIntensity = Math.max(0.1f, Math.min(3.0f, this.bloodIntensity));
 		this.bloodPoolMaxRadius = Math.max(0.20f, Math.min(1.50f, this.bloodPoolMaxRadius));
 		this.bloodBleedDurationSeconds = Math.max(0.8f, Math.min(20.0f, this.bloodBleedDurationSeconds));

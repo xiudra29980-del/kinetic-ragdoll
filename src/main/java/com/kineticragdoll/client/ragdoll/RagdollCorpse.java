@@ -4,6 +4,7 @@ import com.kineticragdoll.client.blood.BloodParticleEffects;
 import com.kineticragdoll.client.blood.BloodPool;
 import com.kineticragdoll.client.blood.BloodProfile;
 import com.kineticragdoll.client.blood.GibProfile;
+import com.kineticragdoll.client.blood.WoundDecalAttachment;
 import com.kineticragdoll.client.config.RagdollConfig;
 import com.kineticragdoll.client.physics.MinecraftWorldCollider;
 import com.kineticragdoll.physics.JointSeamResolver;
@@ -68,6 +69,8 @@ public final class RagdollCorpse {
 	public final boolean isSkeletal;
 	public final boolean isWitherSkeleton;
 	public final boolean isSlime;
+	public final WoundDecalAttachment.WoundMaterial woundMaterial;
+	public final int defaultWoundColor;
 	public final boolean hasArmor;
 	public final ArmorAudioStyle armorAudioStyle;
 	public final float armorCoverage;
@@ -86,19 +89,28 @@ public final class RagdollCorpse {
 
 	private final List<BloodPool> bloodPools = new ArrayList<>(3);
 	private final List<StuckArrowAttachment> stuckArrows = new ArrayList<>(4);
+	private final List<WoundDecalAttachment> woundDecals = new ArrayList<>(6);
 	private final List<WorldCollider.ColliderBox> probeBoxes = new ArrayList<>(8);
 
 	private float soundCooldownSeconds;
 	private float limbSoundCooldownSeconds;
 	private float spatterCooldownSeconds;
 	private float waterSplashCooldownSeconds;
+	private float lavaSplashCooldownSeconds;
+	private float fireParticleTimer;
+	private float fireSoundCooldownSeconds;
+	private float dragSoundCooldownSeconds;
+	private float dragBloodCooldownSeconds;
 	private float waterRippleTimer;
 	private float waterBloodTimer;
 	private float bleedDripTimer;
 	private float bashAccumulatedDamage;
 	private long lastBashTimeMs;
 	private boolean appliedMotionPacketImpulse;
+	private float despawnElapsedSeconds;
+	private boolean beingDragged;
 	private final float initialHurtFlashSeconds;
+	private int woundSeedCounter = 1;
 
 	public RagdollCorpse(
 		int entityId,
@@ -142,6 +154,16 @@ public final class RagdollCorpse {
 		this.isSkeletal = isSkeletal;
 		this.isWitherSkeleton = isWitherSkeleton;
 		this.isSlime = isSlime;
+		if (isSkeletal) {
+			this.woundMaterial = WoundDecalAttachment.WoundMaterial.BONE;
+		} else if (isMetallic) {
+			this.woundMaterial = WoundDecalAttachment.WoundMaterial.METAL;
+		} else if (bloodProfile != null && bloodProfile.hasBlood() && !isSlime) {
+			this.woundMaterial = WoundDecalAttachment.WoundMaterial.FLESH;
+		} else {
+			this.woundMaterial = WoundDecalAttachment.WoundMaterial.NONE;
+		}
+		this.defaultWoundColor = WoundDecalAttachment.computeColor(this.woundMaterial, bloodProfile, isWitherSkeleton);
 		this.armorAudioStyle = armorAudioStyle != null ? armorAudioStyle : ArmorAudioStyle.NONE;
 		this.armorCoverage = Math.max(0.0f, Math.min(1.0f, armorCoverage));
 		this.hasArmor = this.armorAudioStyle != ArmorAudioStyle.NONE && this.armorCoverage > 0.0f;
@@ -233,6 +255,61 @@ public final class RagdollCorpse {
 		return this.stuckArrows;
 	}
 
+	public void addWound(
+		Vector3f worldHitPos,
+		Vector3f worldInwardDir,
+		WoundDecalAttachment.WoundKind kind,
+		WoundDecalAttachment.WoundMaterial material,
+		int argbColor,
+		int seed
+	) {
+		RigidBodyPart target = findClosestPart(worldHitPos);
+		if (target != null) {
+			addWoundToPart(target, worldHitPos, worldInwardDir, kind, material, argbColor, seed);
+		}
+	}
+
+	public void addWoundToPart(
+		RigidBodyPart target,
+		Vector3f worldHitPos,
+		Vector3f worldInwardDir,
+		WoundDecalAttachment.WoundKind kind
+	) {
+		if (this.woundMaterial == WoundDecalAttachment.WoundMaterial.NONE) {
+			return;
+		}
+		int seed = (this.entityId * 31) ^ (this.woundSeedCounter++ * 0x9E3779B9);
+		addWoundToPart(target, worldHitPos, worldInwardDir, kind, this.woundMaterial, this.defaultWoundColor, seed);
+	}
+
+	public void addWoundToPart(
+		RigidBodyPart target,
+		Vector3f worldHitPos,
+		Vector3f worldInwardDir,
+		WoundDecalAttachment.WoundKind kind,
+		WoundDecalAttachment.WoundMaterial material,
+		int argbColor,
+		int seed
+	) {
+		if (target == null || material == WoundDecalAttachment.WoundMaterial.NONE) {
+			return;
+		}
+		WoundDecalAttachment decal = WoundDecalAttachment.createOnRigidPart(
+			target, worldHitPos, worldInwardDir, kind, material, argbColor, seed
+		);
+		if (decal == null) {
+			return;
+		}
+		while (this.woundDecals.size() >= 14) {
+			this.woundDecals.remove(0);
+		}
+		this.woundDecals.add(decal);
+	}
+
+	public List<WoundDecalAttachment> getWoundDecals() {
+		return this.woundDecals;
+	}
+
 	public boolean recordBashAndShouldGib(float hitWeight, int hitsRequired) {
 		long now = System.currentTimeMillis();
 		if (now - this.lastBashTimeMs > 12_000L) {
@@ -267,7 +344,61 @@ public final class RagdollCorpse {
 		return tickTimersAndConsumeMaxImpact(dt);
 	}
 
+	public boolean isBeingDragged() {
+		return this.beingDragged;
+	}
+
+	/**
+	 * Freezes corpse expiration while dragged and resets the despawn countdown cleanly
+	 * whenever a drag starts or finishes so dragged corpses never vanish mid-drag or immediately after drop.
+	 */
+	public void setBeingDragged(boolean dragging) {
+		if (dragging) {
+			this.beingDragged = true;
+			this.despawnElapsedSeconds = 0.0f;
+		} else if (this.beingDragged) {
+			this.beingDragged = false;
+			this.despawnElapsedSeconds = 0.0f;
+		}
+	}
+
+	public void resetDespawnTimer() {
+		this.despawnElapsedSeconds = 0.0f;
+	}
+
+	public float getDespawnElapsedSeconds() {
+		return this.despawnElapsedSeconds;
+	}
+
+	public float getDragArmorWeightFactor() {
+		return switch (this.armorAudioStyle) {
+			case PLATE -> 1.0f + 0.30f * this.armorCoverage;
+			case CHAIN -> 1.0f + 0.16f * this.armorCoverage;
+			case LEATHER -> 1.0f + 0.05f * this.armorCoverage;
+			case NONE -> 1.0f;
+		};
+	}
+
+	public boolean consumeDragScrapeSoundReady() {
+		if (this.dragSoundCooldownSeconds > 0.0f) {
+			return false;
+		}
+		this.dragSoundCooldownSeconds = this.hasArmor ? 0.24f : 0.29f;
+		return true;
+	}
+
+	public boolean consumeDragBloodTrailReady() {
+		if (this.dragBloodCooldownSeconds > 0.0f) {
+			return false;
+		}
+		this.dragBloodCooldownSeconds = 0.34f;
+		return true;
+	}
+
 	public float tickTimersAndConsumeMaxImpact(float dt) {
+		if (!this.beingDragged) {
+			this.despawnElapsedSeconds += dt;
+		}
 		if (this.soundCooldownSeconds > 0.0f) {
 			this.soundCooldownSeconds = Math.max(0.0f, this.soundCooldownSeconds - dt);
 		}
@@ -279,6 +410,18 @@ public final class RagdollCorpse {
 		}
 		if (this.waterSplashCooldownSeconds > 0.0f) {
 			this.waterSplashCooldownSeconds = Math.max(0.0f, this.waterSplashCooldownSeconds - dt);
+		}
+		if (this.lavaSplashCooldownSeconds > 0.0f) {
+			this.lavaSplashCooldownSeconds = Math.max(0.0f, this.lavaSplashCooldownSeconds - dt);
+		}
+		if (this.fireSoundCooldownSeconds > 0.0f) {
+			this.fireSoundCooldownSeconds = Math.max(0.0f, this.fireSoundCooldownSeconds - dt);
+		}
+		if (this.dragSoundCooldownSeconds > 0.0f) {
+			this.dragSoundCooldownSeconds = Math.max(0.0f, this.dragSoundCooldownSeconds - dt);
+		}
+		if (this.dragBloodCooldownSeconds > 0.0f) {
+			this.dragBloodCooldownSeconds = Math.max(0.0f, this.dragBloodCooldownSeconds - dt);
 		}
 		if (this.simulation.isInWater()) {
 			this.waterRippleTimer += dt;
@@ -299,6 +442,32 @@ public final class RagdollCorpse {
 		return Math.min(1.0f, (entrySpeed - 0.8f) / 7.5f);
 	}
 
+	public float evaluateLavaSplashStrength(float entrySpeed) {
+		if (this.lavaSplashCooldownSeconds > 0.0f || entrySpeed < 1.0f) {
+			return 0.0f;
+		}
+		this.lavaSplashCooldownSeconds = 0.30f;
+		return Math.min(1.0f, (entrySpeed - 0.6f) / 6.8f);
+	}
+
+	public boolean shouldEmitFireParticles(float dt) {
+		this.fireParticleTimer += dt;
+		float interval = this.simulation.isInLava() ? 0.048f : 0.070f;
+		if (this.fireParticleTimer < interval) {
+			return false;
+		}
+		this.fireParticleTimer = 0.0f;
+		return true;
+	}
+
+	public boolean consumeFireSoundReady() {
+		if (this.fireSoundCooldownSeconds > 0.0f) {
+			return false;
+		}
+		this.fireSoundCooldownSeconds = this.simulation.isInLava() ? 0.52f : 0.85f;
+		return true;
+	}
+
 	public boolean shouldEmitWaterRipple() {
 		if (this.waterRippleTimer < 0.24f) {
 			return false;
@@ -316,11 +485,13 @@ public final class RagdollCorpse {
 	}
 
 	public float evaluateLimbImpactSoundStrength(float limbImpact) {
-		float threshold = (this.armorAudioStyle == ArmorAudioStyle.PLATE && this.armorCoverage >= 0.35f) ? 1.30f : 1.55f;
+		float threshold = this.simulation.isCollapsedSkeleton()
+			? 1.15f
+			: ((this.armorAudioStyle == ArmorAudioStyle.PLATE && this.armorCoverage >= 0.35f) ? 1.30f : 1.55f);
 		if (this.limbSoundCooldownSeconds > 0.0f || limbImpact < threshold) {
 			return 0.0f;
 		}
-		this.limbSoundCooldownSeconds = 0.075f;
+		this.limbSoundCooldownSeconds = this.simulation.isCollapsedSkeleton() ? 0.038f : 0.075f;
 		return Math.min(1.0f, (limbImpact - threshold + 0.20f) / 6.5f);
 	}
 
@@ -468,7 +639,9 @@ public final class RagdollCorpse {
 		if (!cfg.bloodEnabled || !cfg.bloodPoolEnabled || this.bloodPools.isEmpty()) {
 			return;
 		}
-		float remaining = cfg.corpseLifetimeSeconds - this.simulation.getAgeSeconds();
+		float remaining = this.beingDragged
+			? cfg.corpseLifetimeSeconds
+			: (cfg.corpseLifetimeSeconds - this.despawnElapsedSeconds);
 		for (int i = 0; i < this.bloodPools.size(); i++) {
 			this.bloodPools.get(i).submitGeometry(level, poseStack, submitNodeCollector, cameraPos, remaining, cfg);
 		}
@@ -490,6 +663,26 @@ public final class RagdollCorpse {
 			this.stuckArrows.get(i).submit(level, poseStack, submitNodeCollector, cameraPos, sinkY, wallPin);
 		}
 	}
+
+	public void submitWounds(
+		ClientLevel level,
+		PoseStack poseStack,
+		SubmitNodeCollector submitNodeCollector,
+		Vec3 cameraPos,
+		RagdollConfig cfg
+	) {
+		if (!cfg.woundDecalsEnabled || this.woundDecals.isEmpty()) {
+			return;
+		}
+		float sinkY = computeSinkY(cfg);
+		for (int i = 0; i < this.woundDecals.size(); i++) {
+			WoundDecalAttachment w = this.woundDecals.get(i);
+			if (w.material == WoundDecalAttachment.WoundMaterial.FLESH && !cfg.bloodEnabled) {
+				continue;
+			}
+			w.submit(level, poseStack, submitNodeCollector, cameraPos, sinkY);
+		}
+	}
 	//?} else {
 	/*public void renderBloodPools(
 		ClientLevel level,
@@ -501,7 +694,9 @@ public final class RagdollCorpse {
 		if (!cfg.bloodEnabled || !cfg.bloodPoolEnabled || this.bloodPools.isEmpty()) {
 			return;
 		}
-		float remaining = cfg.corpseLifetimeSeconds - this.simulation.getAgeSeconds();
+		float remaining = this.beingDragged
+			? cfg.corpseLifetimeSeconds
+			: (cfg.corpseLifetimeSeconds - this.despawnElapsedSeconds);
 		for (int i = 0; i < this.bloodPools.size(); i++) {
 			this.bloodPools.get(i).render(level, poseStack, bufferSource, cameraPos, remaining, cfg);
 		}
@@ -522,13 +717,35 @@ public final class RagdollCorpse {
 		for (int i = 0; i < this.stuckArrows.size(); i++) {
 			this.stuckArrows.get(i).render(level, poseStack, bufferSource, cameraPos, sinkY, wallPin);
 		}
+	}
+
+	public void renderWounds(
+		ClientLevel level,
+		PoseStack poseStack,
+		MultiBufferSource bufferSource,
+		Vec3 cameraPos,
+		RagdollConfig cfg
+	) {
+		if (!cfg.woundDecalsEnabled || this.woundDecals.isEmpty()) {
+			return;
+		}
+		float sinkY = computeSinkY(cfg);
+		for (int i = 0; i < this.woundDecals.size(); i++) {
+			WoundDecalAttachment w = this.woundDecals.get(i);
+			if (w.material == WoundDecalAttachment.WoundMaterial.FLESH && !cfg.bloodEnabled) {
+				continue;
+			}
+			w.render(level, poseStack, bufferSource, cameraPos, sinkY);
+		}
 	}*/
 	//?}
 
 	private float computeSinkY(RagdollConfig config) {
-		float age = this.simulation.getAgeSeconds();
+		if (this.beingDragged) {
+			return 0.0f;
+		}
 		float fadeWindow = Math.min(1.6f, config.corpseLifetimeSeconds * 0.2f);
-		float remaining = config.corpseLifetimeSeconds - age;
+		float remaining = config.corpseLifetimeSeconds - this.despawnElapsedSeconds;
 		return remaining < fadeWindow ? (1.0f - Math.max(0.0f, remaining / Math.max(fadeWindow, 0.01f))) * 0.65f : 0.0f;
 	}
 
@@ -563,7 +780,7 @@ public final class RagdollCorpse {
 	}
 
 	public boolean isExpired(float maxLifetimeSeconds) {
-		return this.simulation.getAgeSeconds() >= maxLifetimeSeconds;
+		return !this.beingDragged && this.despawnElapsedSeconds >= maxLifetimeSeconds;
 	}
 
 	public Vector3f getCorePosition() {
@@ -639,8 +856,14 @@ public final class RagdollCorpse {
 			this.renderState.hasRedOverlay = age < this.initialHurtFlashSeconds;
 		}
 
+		this.renderState.displayFireAnimation = config.lavaBurnEnabled
+			&& this.simulation.isOnFire()
+			&& !this.simulation.isCollapsedSkeleton();
+
 		BlockPos probePos = BlockPos.containing(origin.x, origin.y + 0.25, origin.z);
-		int blockLight = this.renderState.displayFireAnimation ? 15 : level.getBrightness(LightLayer.BLOCK, probePos);
+		int blockLight = (this.renderState.displayFireAnimation || (config.lavaBurnEnabled && (this.simulation.isOnFire() || this.simulation.isInLava())))
+			? 15
+			: level.getBrightness(LightLayer.BLOCK, probePos);
 		int skyLight = level.getBrightness(LightLayer.SKY, probePos);
 		this.renderState.lightCoords = LightTexture.pack(blockLight, skyLight);
 
@@ -738,7 +961,9 @@ public final class RagdollCorpse {
 		RagdollPoseSnapshot snapshot = preparePoseSnapshot(cfg, origin);
 
 		BlockPos probePos = BlockPos.containing(origin.x, origin.y + 0.25, origin.z);
-		int blockLight = this.entity.isOnFire() ? 15 : level.getBrightness(LightLayer.BLOCK, probePos);
+		int blockLight = (this.entity.isOnFire() || (cfg.lavaBurnEnabled && (this.simulation.isOnFire() || this.simulation.isInLava())))
+			? 15
+			: level.getBrightness(LightLayer.BLOCK, probePos);
 		int skyLight = level.getBrightness(LightLayer.SKY, probePos);
 		int packedLight = LightTexture.pack(blockLight, skyLight);
 

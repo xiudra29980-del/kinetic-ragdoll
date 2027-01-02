@@ -1,11 +1,13 @@
 package com.kineticragdoll.client.ragdoll;
 
 import com.kineticragdoll.KineticRagdollMod;
+import com.kineticragdoll.client.KineticRagdollClient;
 import com.kineticragdoll.client.blood.BloodParticleEffects;
 import com.kineticragdoll.client.blood.BloodPool;
 import com.kineticragdoll.client.blood.BloodProfile;
 import com.kineticragdoll.client.blood.BloodSpatter;
 import com.kineticragdoll.client.blood.GibProfile;
+import com.kineticragdoll.client.blood.WoundDecalAttachment;
 import com.kineticragdoll.client.config.RagdollConfig;
 import com.kineticragdoll.client.physics.MinecraftWorldCollider;
 import com.kineticragdoll.physics.CorpsePileSolver;
@@ -60,6 +62,14 @@ import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+//? if >=1.21 {
+import net.minecraft.core.Holder;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
+//?} else {
+/*import net.minecraft.world.item.enchantment.EnchantmentHelper;*/
+//?}
+import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -75,9 +85,11 @@ import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Slime;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -103,6 +115,27 @@ public final class RagdollManager {
 	private static final long COMBAT_BLOOD_COOLDOWN_MS = 140L;
 	private static final long ARROW_BLOOD_COOLDOWN_MS = 45L;
 
+	private record StrikeProfile(
+		int knockbackLevel,
+		int sweepingLevel,
+		boolean sprintHit,
+		boolean critHit,
+		boolean axeHit,
+		boolean maceSmash,
+		float maceFallDistance
+	) {
+		static final StrikeProfile NONE = new StrikeProfile(0, 0, false, false, false, false, 0.0f);
+
+		boolean hasHeavyBonus() {
+			return this.knockbackLevel > 0 || this.sweepingLevel > 0
+				|| this.sprintHit || this.critHit || this.axeHit || this.maceSmash;
+		}
+
+		boolean suppressesStagger() {
+			return this.knockbackLevel >= 1 || this.sweepingLevel >= 2 || this.maceSmash;
+		}
+	}
+
 	private static final class HitRecord {
 		Vec3 sourcePos;
 		Vec3 hitPoint;
@@ -117,11 +150,13 @@ public final class RagdollManager {
 		int lastArrowEntityId = -1;
 		boolean isArrow;
 		StuckArrowAttachment.ArrowKind lastArrowKind = StuckArrowAttachment.ArrowKind.NORMAL;
+		StrikeProfile damageStrike = StrikeProfile.NONE;
 		// Local player attack fallback when server skips DamageEventPacket/knockback (e.g. invulnerableTime lethal hit)
 		Vec3 localHitPoint;
 		Vec3 localImpactDir;
 		float localHitHeightRatio = 0.58f;
 		long localAttackMs;
+		StrikeProfile localStrike = StrikeProfile.NONE;
 	}
 
 	private record RemovedArrowSnapshot(
@@ -146,6 +181,7 @@ public final class RagdollManager {
 	private final Map<Integer, HitRecord> recentHits = new HashMap<>();
 	private final Map<Integer, RemovedArrowSnapshot> recentRemovedArrows = new HashMap<>();
 	private final LiveArrowTracker liveArrowTracker = new LiveArrowTracker();
+	private final LiveWoundTracker liveWoundTracker = new LiveWoundTracker();
 	private final Map<Integer, Long> lastCombatBloodMs = new HashMap<>();
 	private final Map<Integer, RagdollCorpse> corpsesByEntityId = new HashMap<>();
 	private final Deque<Integer> spawnOrder = new ArrayDeque<>();
@@ -165,6 +201,9 @@ public final class RagdollManager {
 	private float lastExplosionRadius;
 	private long lastExplosionTimestampMs;
 	private long lastFrameNanoTime;
+	private RagdollCorpse grabbedCorpse;
+	private float grabHoldDistance = 1.85f;
+	private float grabHudRefreshTimer;
 
 	private RagdollManager() {
 	}
@@ -173,10 +212,18 @@ public final class RagdollManager {
 		return INSTANCE;
 	}
 
+	public boolean isDraggingCorpse() {
+		return this.grabbedCorpse != null
+			&& this.grabbedCorpse.isBeingDragged()
+			&& this.corpsesByEntityId.containsKey(this.grabbedCorpse.entityId);
+	}
+
 	public void clearAll() {
+		releaseGrabbedCorpse(null);
 		this.recentHits.clear();
 		this.recentRemovedArrows.clear();
 		this.liveArrowTracker.clearAll();
+		this.liveWoundTracker.clearAll();
 		this.lastCombatBloodMs.clear();
 		this.corpsesByEntityId.clear();
 		this.spawnOrder.clear();
@@ -245,6 +292,10 @@ public final class RagdollManager {
 		return this.liveArrowTracker.hasArrows(entityId);
 	}
 
+	public boolean hasWoundsForEntity(int entityId) {
+		return this.liveWoundTracker.hasWounds(entityId);
+	}
+
 	//? if modern_render {
 	public <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> void bindAndRenderLiveArrows(
 		int entityId,
@@ -255,6 +306,18 @@ public final class RagdollManager {
 		SubmitNodeCollector submitNodeCollector
 	) {
 		this.liveArrowTracker.bindAndRenderLiveArrows(entityId, renderer, model, state, poseStack, submitNodeCollector);
+	}
+
+	public <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> void bindAndRenderLiveWounds(
+		int entityId,
+		LivingEntityRenderer<T, S, M> renderer,
+		M model,
+		S state,
+		PoseStack poseStack,
+		SubmitNodeCollector submitNodeCollector,
+		boolean allowFleshWounds
+	) {
+		this.liveWoundTracker.bindAndRenderLiveWounds(entityId, renderer, model, state, poseStack, submitNodeCollector, allowFleshWounds);
 	}
 	//?} else {
 	/*public <T extends LivingEntity, M extends EntityModel<T>> void bindAndRenderLiveArrows(
@@ -267,6 +330,19 @@ public final class RagdollManager {
 		float partialTick
 	) {
 		this.liveArrowTracker.bindAndRenderLiveArrows(entity, renderer, model, poseStack, bufferSource, packedLight, partialTick);
+	}
+
+	public <T extends LivingEntity, M extends EntityModel<T>> void bindAndRenderLiveWounds(
+		T entity,
+		LivingEntityRenderer<T, M> renderer,
+		M model,
+		PoseStack poseStack,
+		MultiBufferSource bufferSource,
+		int packedLight,
+		float partialTick,
+		boolean allowFleshWounds
+	) {
+		this.liveWoundTracker.bindAndRenderLiveWounds(entity, renderer, model, poseStack, bufferSource, packedLight, partialTick, allowFleshWounds);
 	}*/
 	//?}
 
@@ -368,6 +444,42 @@ public final class RagdollManager {
 		double relY = (rec.localHitPoint.y - victim.getY()) / Math.max(victim.getBbHeight(), 0.2);
 		rec.localHitHeightRatio = (float) Mth.clamp(relY, 0.05, 0.98);
 		rec.localImpactDir = computeMeleeImpactDir(player, victim);
+		rec.localStrike = inspectWeaponStrike(player);
+	}
+
+	private static StrikeProfile inspectWeaponStrike(LivingEntity attacker) {
+		if (attacker == null) {
+			return StrikeProfile.NONE;
+		}
+		ItemStack stack = attacker.getMainHandItem();
+		int kb = 0;
+		int sweep = 0;
+		boolean maceSmash = false;
+		float maceFall = 0.0f;
+		if (!stack.isEmpty()) {
+			//? if >=1.21 {
+			ItemEnchantments enchants = stack.getEnchantments();
+			for (Holder<Enchantment> ench : enchants.keySet()) {
+				int lvl = enchants.getLevel(ench);
+				if (ench.is(Enchantments.KNOCKBACK)) {
+					kb = lvl;
+				} else if (ench.is(Enchantments.SWEEPING_EDGE)) {
+					sweep = lvl;
+				}
+			}
+			if (stack.is(Items.MACE) && attacker.fallDistance > 1.5f) {
+				maceSmash = true;
+				maceFall = (float) attacker.fallDistance;
+			}
+			//?} else {
+			/*kb = EnchantmentHelper.getItemEnchantmentLevel(Enchantments.KNOCKBACK, stack);
+			sweep = EnchantmentHelper.getItemEnchantmentLevel(Enchantments.SWEEPING_EDGE, stack);*/
+			//?}
+		}
+		boolean sprintHit = attacker.isSprinting();
+		boolean critHit = attacker.fallDistance > 0.0f && !attacker.onGround() && !attacker.onClimbable() && !attacker.isInWater();
+		boolean axeHit = !stack.isEmpty() && stack.getItem() instanceof AxeItem;
+		return new StrikeProfile(kb, sweep, sprintHit, critHit, axeHit, maceSmash, maceFall);
 	}
 
 	private static Vec3 computeMeleeImpactDir(LivingEntity attacker, LivingEntity victim) {
@@ -537,6 +649,7 @@ public final class RagdollManager {
 					rec.hitHeightRatio = 0.62f;
 				}
 				rec.impactDir = computeMeleeImpactDir(meleeAttacker, victim);
+				rec.damageStrike = inspectWeaponStrike(meleeAttacker);
 			} else if (sourcePos != null) {
 				rec.impactDir = victimCenter.subtract(sourcePos).normalize();
 				rec.hitPoint = victimCenter;
@@ -570,6 +683,17 @@ public final class RagdollManager {
 				this.liveArrowTracker.recordHit(victim, kind, hitWorld, dirWorld, now);
 				rec.lastArrowRecordMs = now;
 			}
+		}
+
+		// Record persistent surface wound decals (flesh slashes/punctures, skeleton bone cracks, Iron Golem metal scratches)
+		if (cfg.woundDecalsEnabled && !(victim instanceof Player) && !rec.isExplosion && isKineticBloodDamage(source)) {
+			BloodProfile woundBlood = BloodProfile.forEntity(victim, cfg.realisticMobBloodColors);
+			Vec3 hitW = rec.hitPoint != null ? rec.hitPoint : victimCenter;
+			Vec3 dirW = rec.impactDir != null ? rec.impactDir : new Vec3(0.0, -0.15, 1.0);
+			WoundDecalAttachment.WoundKind wKind = isArrowDamage
+				? WoundDecalAttachment.WoundKind.PUNCTURE
+				: WoundDecalAttachment.WoundKind.SLASH;
+			this.liveWoundTracker.recordHit(victim, woundBlood, wKind, hitW, dirW, now);
 		}
 
 		// Spawn crisp localized arrow-hit blood mist (including lethal arrows and rapid shots)
@@ -709,6 +833,9 @@ public final class RagdollManager {
 		if (toGib != null && level != null) {
 			for (int i = 0; i < toGib.size(); i++) {
 				RagdollCorpse victim = toGib.get(i);
+				if (this.grabbedCorpse == victim) {
+					releaseGrabbedCorpse(Minecraft.getInstance().player);
+				}
 				this.corpsesByEntityId.remove(victim.entityId);
 				Vector3f outDir = victim.getCorePosition().sub(c);
 				gibCorpse(level, victim, c, outDir, cfg, true);
@@ -893,7 +1020,19 @@ public final class RagdollManager {
 			boolean isSlime = entity instanceof Slime;
 			long deathSeed = entity.getUUID().getLeastSignificantBits() ^ entity.tickCount;
 
-			// Compute killing-blow hit point before deciding between HL2 wall-pin and GTA IV active stagger
+			StrikeProfile strike = StrikeProfile.NONE;
+			if (!isExplosion && !isArrowKill && rec != null) {
+				if (usedLocalAttackFallback && rec.localStrike != null) {
+					strike = rec.localStrike;
+				} else if (rec.damageStrike != null && rec.damageStrike.hasHeavyBonus()) {
+					strike = rec.damageStrike;
+				} else if (rec.localStrike != null && (now - rec.localAttackMs) < 550L) {
+					strike = rec.localStrike;
+				}
+			}
+			boolean heavyLaunchActive = cfg.heavyWeaponLaunchEnabled && !isExplosion && !isArrowKill && strike.hasHeavyBonus();
+
+			// Compute killing-blow hit point before deciding between HL2 wall-pin, skeleton collapse, and GTA IV active stagger
 			Vector3f hitPoint = usedLocalAttackFallback && rec.localHitPoint != null
 				? new Vector3f((float) rec.localHitPoint.x, (float) rec.localHitPoint.y, (float) rec.localHitPoint.z)
 				: (strayArrowHitPoint != null
@@ -908,8 +1047,20 @@ public final class RagdollManager {
 				&& impactDir.lengthSquared() > 1e-4f
 				&& hasPinWallBehind(mc.level, entity, hitPoint, new Vector3f(impactDir).normalize(), cfg.wallPinMaxDist);
 
+			// True anatomical skeleton collapse: sever skeleton's own model joints so its skull, ribcage & limbs rattle apart
+			boolean willCollapseSkeleton = false;
+			if (skeletal && cfg.skeletonCollapseEnabled && !willWallPin && !isExplosion) {
+				float collapseProb = cfg.skeletonCollapseChance;
+				if (heavyLaunchActive || hitRatio > 0.72f || entity.fallDistance > 4.0f) {
+					collapseProb = Math.min(1.0f, collapseProb + 0.22f);
+				}
+				willCollapseSkeleton = collapseProb > 0.0f && entity.getRandom().nextFloat() < collapseProb;
+			}
+
 			boolean triggerActiveStagger = !isExplosion
 				&& !willWallPin
+				&& !willCollapseSkeleton
+				&& !(heavyLaunchActive && strike.suppressesStagger())
 				&& cfg.activeStaggerEnabled
 				&& !metallic
 				&& !isSlime
@@ -958,9 +1109,13 @@ public final class RagdollManager {
 					sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.52f, 2.3f);
 				} else {
 					float punchSpeed = isExplosion ? 9.5f : Math.max(2.6f, Math.min(8.5f, initialVel.length() * 0.75f + 2.4f));
-					Vector3f punchImpulse = dirNorm.mul(punchSpeed * cfg.deathImpulseMultiplier * sim.getTotalMass());
+					Vector3f punchImpulse = new Vector3f(dirNorm).mul(punchSpeed * cfg.deathImpulseMultiplier * sim.getTotalMass());
 					punchImpulse.y += (isExplosion ? 2.5f : 0.65f) * sim.getTotalMass();
 					sim.applyImpulseAtPoint(hitPoint, punchImpulse, 0.55f);
+
+					if (heavyLaunchActive) {
+						applyWeightedHeavyWeaponLaunch(sim, dirNorm, hitPoint, strike, cfg.deathImpulseMultiplier, deathSeed);
+					}
 				}
 			} else {
 				// Gentle directional slump when killed by poison/fire/starvation without knockback
@@ -971,6 +1126,20 @@ public final class RagdollManager {
 					slumpDir.mul(sim.getTotalMass() * 1.4f),
 					0.5f
 				);
+			}
+
+			// Species-specific post-impulse anatomical behaviors (spider belly-up curl, pig side collapse, skeleton collapse)
+			if (rig.archetype() == ModelRigExtractor.RigArchetype.SPIDER && cfg.spiderDeathCurlEnabled) {
+				sim.activateSpiderDeathCurl(impactDir, isExplosion, deathSeed);
+			} else if (rig.archetype() == ModelRigExtractor.RigArchetype.PIG && !isExplosion) {
+				sim.applyPigSideCollapse(impactDir, deathSeed);
+			}
+
+			if (willCollapseSkeleton) {
+				sim.collapseSkeletonJoints(impactDir, deathSeed);
+			}
+			if (cfg.lavaBurnEnabled && entity.isOnFire()) {
+				sim.ignite(6.5f);
 			}
 
 			//? if modern_render {
@@ -1039,6 +1208,38 @@ public final class RagdollManager {
 				this.liveArrowTracker.pruneStale(mc.level, now);
 			}
 
+			// Transfer live surface wound decals (and record final fallback slash/arrow puncture if server skipped DamageEventPacket)
+			if (cfg.woundDecalsEnabled && !(entity instanceof Player)) {
+				if (usedLocalAttackFallback && rec.localHitPoint != null) {
+					this.liveWoundTracker.recordHit(
+						entity,
+						bloodProfile,
+						WoundDecalAttachment.WoundKind.SLASH,
+						rec.localHitPoint,
+						rec.localImpactDir != null ? rec.localImpactDir : new Vec3(0.0, -0.15, 1.0),
+						now
+					);
+				} else if (strayArrowHitPoint != null) {
+					this.liveWoundTracker.recordHit(
+						entity,
+						bloodProfile,
+						WoundDecalAttachment.WoundKind.PUNCTURE,
+						strayArrowHitPoint,
+						new Vec3(impactDir.x, impactDir.y, impactDir.z),
+						now
+					);
+				}
+				if (this.liveWoundTracker.hasWounds(entity.getId())) {
+					//? if modern_render {
+					this.liveWoundTracker.transferToCorpse(entity, renderer, state, corpse, now);
+					//?} else {
+					/*this.liveWoundTracker.transferToCorpse(entity, renderer, corpse, now);*/
+					//?}
+				} else if (mc.level != null) {
+					this.liveWoundTracker.pruneStale(mc.level, now);
+				}
+			}
+
 			if (killArrowId != -1) {
 				this.liveConsumedArrowIds.put(killArrowId, now);
 			}
@@ -1057,6 +1258,13 @@ public final class RagdollManager {
 					gibCorpse(mc.level, corpse, blastCenter, impactDir, cfg, true);
 					this.handledDeathEntities.put(entity.getId(), now);
 					return;
+				}
+			}
+
+			if (willCollapseSkeleton && mc.level != null) {
+				spawnSkeletonCollapseBoneShards(mc.level, corpse, impactDir, cfg, physCfg);
+				if (cfg.impactSounds) {
+					playSkeletonCollapseSound(mc.level, corpse);
 				}
 			}
 
@@ -1182,11 +1390,19 @@ public final class RagdollManager {
 	}
 
 	private void addCorpse(RagdollCorpse corpse, int maxActive) {
-		while (this.corpsesByEntityId.size() >= maxActive && !this.spawnOrder.isEmpty()) {
+		int guard = this.spawnOrder.size();
+		while (this.corpsesByEntityId.size() >= maxActive && !this.spawnOrder.isEmpty() && guard-- > 0) {
 			Integer oldestId = this.spawnOrder.pollFirst();
-			if (oldestId != null) {
-				this.corpsesByEntityId.remove(oldestId);
+			if (oldestId == null) {
+				break;
 			}
+			RagdollCorpse existing = this.corpsesByEntityId.get(oldestId);
+			if (existing != null && existing.isBeingDragged()) {
+				// Never evict a corpse currently being dragged by the player
+				this.spawnOrder.addLast(oldestId);
+				continue;
+			}
+			this.corpsesByEntityId.remove(oldestId);
 		}
 		this.corpsesByEntityId.put(corpse.entityId, corpse);
 		this.spawnOrder.addLast(corpse.entityId);
@@ -1225,6 +1441,9 @@ public final class RagdollManager {
 		if (!this.liveArrowTracker.isEmpty()) {
 			this.liveArrowTracker.pruneStale(level, System.currentTimeMillis());
 		}
+		if (!this.liveWoundTracker.isEmpty()) {
+			this.liveWoundTracker.pruneStale(level, System.currentTimeMillis());
+		}
 		if (this.corpsesByEntityId.isEmpty() && this.itemProps.isEmpty()
 			&& this.severedLimbs.isEmpty() && this.lingeringPools.isEmpty()
 			&& this.combatSpatters.isEmpty()) {
@@ -1236,13 +1455,14 @@ public final class RagdollManager {
 		LocalPlayer player = mc.player;
 
 		if (!this.corpsesByEntityId.isEmpty()) {
+			updateCorpseGrab(level, player, dt, cfg);
 			updateArrowCorpseIntersections(level, cfg);
 
 			List<RagdollCorpse> corpseList = new ArrayList<>(this.corpsesByEntityId.values());
 			List<RagdollSimulation> simList = new ArrayList<>(corpseList.size());
 			for (int i = 0; i < corpseList.size(); i++) {
 				RagdollCorpse corpse = corpseList.get(i);
-				if (cfg.playerPushCorpses && player != null && !player.isSpectator()) {
+				if (cfg.playerPushCorpses && player != null && !player.isSpectator() && !corpse.isBeingDragged()) {
 					applyPlayerBodyPush(corpse, player);
 				}
 				corpse.prepareConfig(cfg);
@@ -1260,6 +1480,9 @@ public final class RagdollManager {
 				float limbImpact = corpse.simulation.consumeLimbImpact(limbImpactPos);
 				Vector3f splashPos = new Vector3f();
 				float waterSplash = corpse.simulation.consumeWaterSplash(splashPos);
+				Vector3f lavaSplashPos = new Vector3f();
+				float lavaSplash = corpse.simulation.consumeLavaSplash(lavaSplashPos);
+				boolean extinguishedInWater = corpse.simulation.consumeWaterExtinguishEvent();
 				Vector3f pinWallPos = new Vector3f();
 				Vector3f pinWallNormal = new Vector3f();
 				if (corpse.simulation.consumeWallPinLockEvent(pinWallPos, pinWallNormal)) {
@@ -1294,6 +1517,35 @@ public final class RagdollManager {
 						BloodParticleEffects.spawnWaterFloatRipples(level, core.pos);
 					}
 				}
+				if (cfg.lavaBurnEnabled) {
+					float lavaStrength = corpse.evaluateLavaSplashStrength(lavaSplash);
+					if (lavaStrength > 0.02f) {
+						BloodParticleEffects.spawnLavaSplash(level, lavaSplashPos, lavaSplash);
+						if (cfg.impactSounds) {
+							float vol = Math.min(0.85f, 0.30f + lavaStrength * 0.50f);
+							level.playLocalSound(lavaSplashPos.x, lavaSplashPos.y, lavaSplashPos.z, SoundEvents.LAVA_EXTINGUISH, SoundSource.NEUTRAL, vol, 0.95f + level.random.nextFloat() * 0.25f, false);
+							level.playLocalSound(lavaSplashPos.x, lavaSplashPos.y, lavaSplashPos.z, SoundEvents.LAVA_POP, SoundSource.NEUTRAL, vol * 0.85f, 0.85f + level.random.nextFloat() * 0.25f, false);
+						}
+					}
+					if (extinguishedInWater) {
+						Vector3f coreP = corpse.getCorePosition();
+						BloodParticleEffects.spawnExtinguishSteam(level, coreP);
+						if (cfg.impactSounds) {
+							level.playLocalSound(coreP.x, coreP.y, coreP.z, SoundEvents.FIRE_EXTINGUISH, SoundSource.NEUTRAL, 0.65f, 1.15f + level.random.nextFloat() * 0.20f, false);
+						}
+					}
+					if (corpse.simulation.isOnFire() && corpse.shouldEmitFireParticles(dt)) {
+						List<RigidBodyPart> fireParts = corpse.simulation.getParts();
+						if (!fireParts.isEmpty()) {
+							RigidBodyPart chosen = fireParts.get(level.random.nextInt(fireParts.size()));
+							BloodParticleEffects.spawnBurningCorpseFlames(level, chosen.pos, corpse.simulation.isInLava());
+							if (cfg.impactSounds && corpse.consumeFireSoundReady()) {
+								SoundEvent fireSnd = corpse.simulation.isInLava() ? SoundEvents.LAVA_POP : SoundEvents.FIRE_AMBIENT;
+								level.playLocalSound(chosen.pos.x, chosen.pos.y, chosen.pos.z, fireSnd, SoundSource.NEUTRAL, 0.32f, 0.90f + level.random.nextFloat() * 0.25f, false);
+							}
+						}
+					}
+				}
 
 				if (cfg.bloodEnabled && cfg.bloodMistEnabled && corpse.shouldEmitImpactBlood(maxImpact)) {
 					BloodParticleEffects.spawnGroundImpactSpatter(
@@ -1302,20 +1554,35 @@ public final class RagdollManager {
 				}
 
 				if (cfg.impactSounds) {
-					float coreStrength = corpse.evaluateCoreImpactSoundStrength(coreImpact);
-					if (coreStrength > 0.05f) {
-						playCoreImpactSound(level, corpse, coreStrength);
-					}
-					float limbStrength = corpse.evaluateLimbImpactSoundStrength(limbImpact);
-					if (limbStrength > 0.05f) {
-						playLimbImpactSound(level, corpse, limbImpactPos, limbStrength);
+					if (corpse.simulation.isCollapsedSkeleton()) {
+						List<RagdollSimulation.BoneImpactEvent> boneEvents = new ArrayList<>(8);
+						corpse.simulation.drainBoneImpactEvents(boneEvents);
+						int played = 0;
+						for (int b = 0; b < boneEvents.size() && played < 4; b++) {
+							playCollapsedBoneImpactSound(level, corpse, boneEvents.get(b));
+							played++;
+						}
+					} else {
+						float coreStrength = corpse.evaluateCoreImpactSoundStrength(coreImpact);
+						if (coreStrength > 0.05f) {
+							playCoreImpactSound(level, corpse, coreStrength);
+						}
+						float limbStrength = corpse.evaluateLimbImpactSoundStrength(limbImpact);
+						if (limbStrength > 0.05f) {
+							playLimbImpactSound(level, corpse, limbImpactPos, limbStrength);
+						}
 					}
 				}
 
 				if (corpse.isExpired(cfg.corpseLifetimeSeconds)) {
+					if (this.grabbedCorpse == corpse) {
+						releaseGrabbedCorpse(player);
+					}
 					this.corpsesByEntityId.remove(corpse.entityId);
 				}
 			}
+		} else if (this.grabbedCorpse != null) {
+			releaseGrabbedCorpse(player);
 		}
 
 		Iterator<RigidItemProp> itemIt = this.itemProps.iterator();
@@ -1437,13 +1704,22 @@ public final class RagdollManager {
 			if (cfg.stuckArrowsEnabled) {
 				bestCorpse.addStuckArrowToPart(bestHit.part(), bestHit.hitPoint(), dirVec, kind);
 			}
+			if (cfg.woundDecalsEnabled) {
+				bestCorpse.addWoundToPart(bestHit.part(), bestHit.hitPoint(), dirVec, WoundDecalAttachment.WoundKind.PUNCTURE);
+			}
 			bestCorpse.simulation.cancelActiveStagger();
 
 			float arrowSpeed = (float) Math.max(1.2, Math.min(4.2, deltaVel.length() * 20.0 * 0.12));
 			float impulseSpeed = Mth.clamp(3.2f + arrowSpeed * 0.9f, 3.6f, 6.8f) * cfg.deathImpulseMultiplier;
-			Vector3f imp = new Vector3f(dirVec).mul(impulseSpeed * bestCorpse.simulation.getTotalMass());
-			imp.y += 0.28f * bestCorpse.simulation.getTotalMass();
-			bestCorpse.simulation.applyImpulseAtPoint(bestHit.hitPoint(), imp, 0.50f, 4.6f);
+			if (bestCorpse.simulation.isCollapsedSkeleton()) {
+				Vector3f singleImp = new Vector3f(dirVec).mul(impulseSpeed * 1.15f * bestHit.part().mass);
+				singleImp.y += 0.35f * bestHit.part().mass;
+				bestCorpse.simulation.applyImpulseToPart(bestHit.part(), bestHit.hitPoint(), singleImp, 8.5f);
+			} else {
+				Vector3f imp = new Vector3f(dirVec).mul(impulseSpeed * bestCorpse.simulation.getTotalMass());
+				imp.y += 0.28f * bestCorpse.simulation.getTotalMass();
+				bestCorpse.simulation.applyImpulseAtPoint(bestHit.hitPoint(), imp, 0.50f, 4.6f);
+			}
 
 			if (cfg.wallPinEnabled) {
 				tryArmWallPin(level, bestCorpse, bestHit.part(), bestHit.hitPoint(), dirVec, kind, cfg);
@@ -1612,7 +1888,7 @@ public final class RagdollManager {
 	 */
 	public boolean tryMeleeCorpse(LocalPlayer player, double maxReach) {
 		RagdollConfig cfg = RagdollConfig.get();
-		if (!cfg.enabled || this.corpsesByEntityId.isEmpty() || player == null) {
+		if (!cfg.enabled || (this.corpsesByEntityId.isEmpty() && this.itemProps.isEmpty()) || player == null) {
 			return false;
 		}
 		Vec3 eye = player.getEyePosition();
@@ -1620,6 +1896,7 @@ public final class RagdollManager {
 
 		RagdollCorpse bestCorpse = null;
 		RagdollCorpse.HitResult bestHit = null;
+		RigidItemProp bestProp = null;
 		double bestDist = maxReach;
 
 		for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
@@ -1634,21 +1911,81 @@ public final class RagdollManager {
 			}
 		}
 
+		if (cfg.corpseMeleeInteraction) {
+			for (int i = 0; i < this.itemProps.size(); i++) {
+				RigidItemProp prop = this.itemProps.get(i);
+				if (prop.kind != RigidItemProp.PropKind.BONE_GIB
+					&& prop.kind != RigidItemProp.PropKind.SKULL_GIB
+					&& prop.kind != RigidItemProp.PropKind.DISARMED_WEAPON) {
+					continue;
+				}
+				double d = prop.raycastDistance(eye, look, bestDist);
+				if (d >= 0.0 && d < bestDist) {
+					bestDist = d;
+					bestProp = prop;
+					bestCorpse = null;
+					bestHit = null;
+				}
+			}
+		}
+
+		if (bestProp != null) {
+			Vector3f kickDir = new Vector3f((float) look.x, (float) Math.max(0.28, look.y + 0.34), (float) look.z).normalize();
+			Vector3f hitPos = new Vector3f(
+				(float) (eye.x + look.x * bestDist),
+				(float) (eye.y + look.y * bestDist),
+				(float) (eye.z + look.z * bestDist)
+			);
+			bestProp.applySingleMeleeKick(hitPos, kickDir, 5.8f * Mth.clamp(cfg.deathImpulseMultiplier, 0.5f, 1.8f));
+			if (cfg.impactSounds && player.level() instanceof ClientLevel level) {
+				SoundEvent snd = bestProp.kind == RigidItemProp.PropKind.DISARMED_WEAPON
+					? SoundEvents.CHAIN_HIT
+					: SoundEvents.BONE_BLOCK_HIT;
+				float pitch = Mth.clamp(1.05f + (level.random.nextFloat() - 0.5f) * 0.34f, 0.80f, 1.48f);
+				level.playLocalSound(hitPos.x, hitPos.y, hitPos.z, snd, SoundSource.NEUTRAL, 0.58f, pitch, false);
+			}
+			return true;
+		}
+
 		if (bestCorpse == null || bestHit == null) {
 			return false;
 		}
 
 		float strength = 6.2f * cfg.deathImpulseMultiplier;
-		Vector3f imp = new Vector3f((float) look.x, (float) Math.max(0.22, look.y + 0.28), (float) look.z)
-			.normalize()
-			.mul(strength * Math.min(85.0f, bestCorpse.simulation.getTotalMass() * 0.65f));
+		Vector3f hitDirNorm = new Vector3f((float) look.x, (float) Math.max(0.22, look.y + 0.28), (float) look.z).normalize();
 		bestCorpse.simulation.cancelActiveStagger();
 		if (bestCorpse.simulation.isWallPinLocked()) {
 			bestCorpse.simulation.damageWallPinAndCheckReleased();
 		}
-		bestCorpse.simulation.applyImpulseAtPoint(bestHit.hitPoint(), imp, 0.45f);
+
+		boolean wasAlreadyCollapsed = bestCorpse.simulation.isCollapsedSkeleton();
+		if (wasAlreadyCollapsed) {
+			// Strictly kick ONLY the single bone struck by the player; neighboring bones only react via real collisions
+			Vector3f singleImp = new Vector3f(hitDirNorm).mul(strength * 0.92f * bestHit.part().mass);
+			bestCorpse.simulation.applyImpulseToPart(bestHit.part(), bestHit.hitPoint(), singleImp, 8.8f);
+		} else {
+			Vector3f imp = new Vector3f(hitDirNorm)
+				.mul(strength * Math.min(85.0f, bestCorpse.simulation.getTotalMass() * 0.65f));
+			bestCorpse.simulation.applyImpulseAtPoint(bestHit.hitPoint(), imp, 0.45f);
+		}
 
 		if (player.level() instanceof ClientLevel level) {
+			if (cfg.woundDecalsEnabled) {
+				bestCorpse.addWoundToPart(
+					bestHit.part(),
+					bestHit.hitPoint(),
+					new Vector3f((float) look.x, (float) look.y, (float) look.z),
+					WoundDecalAttachment.WoundKind.SLASH
+				);
+			}
+			if (bestCorpse.isSkeletal && cfg.skeletonCollapseEnabled && !wasAlreadyCollapsed) {
+				Vector3f lookVec = new Vector3f((float) look.x, (float) look.y, (float) look.z);
+				bestCorpse.simulation.collapseSkeletonJoints(lookVec, System.nanoTime() ^ bestCorpse.entityId);
+				spawnSkeletonCollapseBoneShards(level, bestCorpse, lookVec, cfg, cfg.toPhysicsConfig());
+				if (cfg.impactSounds) {
+					playSkeletonCollapseSound(level, bestCorpse);
+				}
+			}
 			if (cfg.bloodEnabled && bestCorpse.bloodProfile.hasBlood()) {
 				if (cfg.bloodMistEnabled) {
 					BloodParticleEffects.spawnMeleeHitSpray(
@@ -1665,12 +2002,26 @@ public final class RagdollManager {
 			}
 
 			if (cfg.impactSounds) {
-				playCoreImpactSound(level, bestCorpse, 0.65f);
+				if (wasAlreadyCollapsed) {
+					Vector3f hp = bestHit.hitPoint();
+					float pitch = Mth.clamp(
+						(bestHit.part().role == RigidBodyPart.PartRole.HEAD ? 0.88f : 1.16f)
+							+ (level.random.nextFloat() - 0.5f) * 0.28f,
+						0.78f, 1.50f
+					);
+					level.playLocalSound(hp.x, hp.y, hp.z, SoundEvents.BONE_BLOCK_HIT, SoundSource.NEUTRAL, 0.65f, pitch, false);
+					level.playLocalSound(hp.x, hp.y, hp.z, SoundEvents.BONE_BLOCK_FALL, SoundSource.NEUTRAL, 0.42f, pitch * 0.92f, false);
+				} else {
+					playCoreImpactSound(level, bestCorpse, 0.65f);
+				}
 			}
 
-			if (cfg.gibEnabled) {
+			if (cfg.gibEnabled && !wasAlreadyCollapsed) {
 				float hitWeight = computeBashWeight(player);
 				if (bestCorpse.recordBashAndShouldGib(hitWeight, cfg.gibBashHitsRequired)) {
+					if (this.grabbedCorpse == bestCorpse) {
+						releaseGrabbedCorpse(player);
+					}
 					this.corpsesByEntityId.remove(bestCorpse.entityId);
 					Vector3f blastCenter = new Vector3f(bestHit.hitPoint()).sub(
 						(float) look.x * 0.35f, (float) look.y * 0.35f + 0.15f, (float) look.z * 0.35f
@@ -1681,6 +2032,371 @@ public final class RagdollManager {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Applies weighted, low-arc Source-Engine launch momentum for Knockback, Sweeping Edge,
+	 * Crits, Axe cleaves, and Mace smashes — deliberately capping vertical float and spin so
+	 * heavy corpses slam and skid across terrain instead of feeling like weightless paper.
+	 */
+	private static void applyWeightedHeavyWeaponLaunch(
+		RagdollSimulation sim,
+		Vector3f dirNorm,
+		Vector3f hitPoint,
+		StrikeProfile strike,
+		float impulseMultiplier,
+		long seed
+	) {
+		float totalMass = Math.max(15.0f, sim.getTotalMass());
+		float massResist = Mth.clamp((float) Math.sqrt(105.0f / totalMass), 0.34f, 1.12f);
+
+		Vector3f horizDir = new Vector3f(dirNorm.x, 0.0f, dirNorm.z);
+		if (horizDir.lengthSquared() > 1e-4f) {
+			horizDir.normalize();
+		} else {
+			horizDir.set(1.0f, 0.0f, 0.0f);
+		}
+		Vector3f rightDir = new Vector3f(-horizDir.z, 0.0f, horizDir.x);
+
+		float extraHoriz = 0.0f;
+		float extraUp = 0.0f;
+		float sweepSide = 0.0f;
+		float sweepSpin = 0.0f;
+
+		if (strike.knockbackLevel() > 0) {
+			int kb = Math.min(strike.knockbackLevel(), 3);
+			extraHoriz += 2.15f * kb;
+			extraUp += 0.45f * Math.min(kb, 2);
+		}
+		if (strike.sweepingLevel() > 0) {
+			int sw = Math.min(strike.sweepingLevel(), 3);
+			float sign = (seed & 1L) == 0L ? 1.0f : -1.0f;
+			extraHoriz += 0.85f * sw;
+			extraUp += 0.30f * Math.min(sw, 2);
+			sweepSide = sign * (0.95f + 0.35f * sw);
+			sweepSpin = sign * (2.2f + 0.65f * sw);
+		}
+		if (strike.critHit()) {
+			extraHoriz += 1.05f;
+			extraUp += 0.32f;
+		}
+		if (strike.sprintHit()) {
+			extraHoriz += 0.70f;
+			extraUp += 0.18f;
+		}
+		if (strike.axeHit()) {
+			extraHoriz += 0.55f;
+			extraUp += 0.15f;
+		}
+		if (strike.maceSmash()) {
+			float fallBonus = Math.min(5.2f, strike.maceFallDistance() * 0.52f);
+			extraHoriz += 3.1f + fallBonus;
+			extraUp += 0.95f + Math.min(0.85f, fallBonus * 0.16f);
+		}
+
+		float mult = Mth.clamp(impulseMultiplier, 0.4f, 2.2f);
+		extraHoriz = Math.min(8.2f, extraHoriz * massResist * mult);
+		// Strict vertical cap guarantees a heavy, driving low ballistic arc rather than balloon floatiness
+		extraUp = Math.min(strike.maceSmash() ? 2.05f : 1.48f, extraUp * massResist * Math.min(mult, 1.35f));
+
+		Vector3f launchVel = new Vector3f(
+			horizDir.x * extraHoriz + rightDir.x * (sweepSide * massResist),
+			extraUp,
+			horizDir.z * extraHoriz + rightDir.z * (sweepSide * massResist)
+		);
+		Vector3f impulse = new Vector3f(launchVel).mul(totalMass);
+		sim.applyImpulseAtPoint(hitPoint, impulse, 0.75f, extraHoriz + 2.4f);
+
+		RigidBodyPart core = sim.getRootPart();
+		if (core != null && Math.abs(sweepSpin) > 0.01f) {
+			core.angVel.y += sweepSpin * massResist;
+		}
+
+		// Clamp angular velocity across every part so heavy launches tumble with mass rather than cartwheeling wildly
+		List<RigidBodyPart> parts = sim.getParts();
+		for (int i = 0; i < parts.size(); i++) {
+			RigidBodyPart p = parts.get(i);
+			float maxAng = (p == core || p.role == RigidBodyPart.PartRole.CORE) ? 5.2f : 7.5f;
+			float angSq = p.angVel.lengthSquared();
+			if (angSq > maxAng * maxAng) {
+				p.angVel.mul(maxAng / (float) Math.sqrt(angSq));
+			}
+		}
+	}
+
+	private void updateCorpseGrab(ClientLevel level, LocalPlayer player, float dt, RagdollConfig cfg) {
+		boolean keyDown = cfg.enabled && cfg.corpseGrabEnabled
+			&& player != null && !player.isSpectator() && player.isAlive()
+			&& KineticRagdollClient.isGrabKeyDown();
+
+		if (!keyDown) {
+			if (this.grabbedCorpse != null) {
+				releaseGrabbedCorpse(player);
+			}
+			return;
+		}
+
+		Vec3 eye = player.getEyePosition();
+		Vec3 look = player.getLookAngle();
+
+		// Acquire grab target on initial hold
+		if (this.grabbedCorpse == null) {
+			double maxReach = 3.4;
+			BlockHitResult blockHit = level.clip(new ClipContext(
+				//? if >=1.21 {
+				eye, eye.add(look.scale(maxReach)), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()
+				//?} else {
+				/*eye, eye.add(look.scale(maxReach)), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player*/
+				//?}
+			));
+			if (blockHit.getType() == HitResult.Type.BLOCK) {
+				maxReach = Math.min(maxReach, eye.distanceTo(blockHit.getLocation()) + 0.15);
+			}
+
+			RagdollCorpse bestCorpse = null;
+			RagdollCorpse.HitResult bestHit = null;
+			double bestDist = maxReach;
+			for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
+				RagdollCorpse.HitResult hit = corpse.raycast(eye, look, bestDist);
+				if (hit != null && hit.distance() < bestDist) {
+					bestDist = hit.distance();
+					bestCorpse = corpse;
+					bestHit = hit;
+				}
+			}
+			if (bestCorpse == null || bestHit == null) {
+				return;
+			}
+			if (bestCorpse.simulation.startGrab(
+				bestHit.part(),
+				bestHit.hitPoint(),
+				bestCorpse.getDragArmorWeightFactor(),
+				cfg.corpseGrabStrength
+			)) {
+				bestCorpse.setBeingDragged(true);
+				this.grabbedCorpse = bestCorpse;
+				this.grabHoldDistance = (float) Mth.clamp(bestHit.distance(), 1.35, 2.35);
+				this.grabHudRefreshTimer = 0.0f;
+				if (cfg.impactSounds) {
+					playGrabStartSound(level, bestCorpse, bestHit.hitPoint());
+				}
+			}
+			return;
+		}
+
+		// Validate currently grabbed corpse still exists
+		RagdollCorpse corpse = this.grabbedCorpse;
+		if (!this.corpsesByEntityId.containsKey(corpse.entityId) || !corpse.simulation.isGrabbed()) {
+			releaseGrabbedCorpse(player);
+			return;
+		}
+
+		RagdollSimulation.GrabConstraint grab = corpse.simulation.getGrabConstraint();
+		if (grab == null) {
+			releaseGrabbedCorpse(player);
+			return;
+		}
+
+		Vector3f grabPt = grab.getGrabPointWorld(new Vector3f());
+		double distFromEye = Math.sqrt(
+			(grabPt.x - eye.x) * (grabPt.x - eye.x)
+			+ (grabPt.y - eye.y) * (grabPt.y - eye.y)
+			+ (grabPt.z - eye.z) * (grabPt.z - eye.z)
+		);
+		if (distFromEye > 5.2) {
+			// Snagged behind geometry while player walked away — release cleanly and reset despawn timer
+			releaseGrabbedCorpse(player);
+			return;
+		}
+
+		float effMass = grab.getEffectiveDraggedMass();
+		// Heavier corpses naturally sag lower near waist/knee level while dragged instead of floating at eye level
+		float heavySagY = Mth.clamp((effMass - 38.0f) / 145.0f, 0.0f, 0.56f);
+		Vec3 rawTarget = eye.add(look.scale(this.grabHoldDistance)).subtract(0.0, heavySagY, 0.0);
+
+		BlockHitResult wallCheck = level.clip(new ClipContext(
+			//? if >=1.21 {
+			eye, rawTarget, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()
+			//?} else {
+			/*eye, rawTarget, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player*/
+			//?}
+		));
+		Vec3 finalTarget = wallCheck.getType() == HitResult.Type.BLOCK
+			? wallCheck.getLocation().subtract(look.scale(0.22))
+			: rawTarget;
+
+		corpse.simulation.updateGrabTarget(
+			new Vector3f((float) finalTarget.x, (float) finalTarget.y, (float) finalTarget.z),
+			cfg.corpseGrabStrength
+		);
+
+		// Subtle HUD prompt & weighty drag scrape audio / smeared blood trail
+		this.grabHudRefreshTimer -= dt;
+		if (this.grabHudRefreshTimer <= 0.0f) {
+			this.grabHudRefreshTimer = 0.40f;
+			String hudKey = effMass > 260.0f ? "kinetic_ragdoll.hud.dragging_heavy" : "kinetic_ragdoll.hud.dragging";
+			player.displayClientMessage(Component.translatable(hudKey), true);
+		}
+
+		RigidBodyPart core = corpse.simulation.getRootPart();
+		if (core != null && !corpse.simulation.isInWater()) {
+			float horizSpeedSq = core.vel.x * core.vel.x + core.vel.z * core.vel.z;
+			if (horizSpeedSq > 0.65f * 0.65f) {
+				if (cfg.impactSounds && corpse.consumeDragScrapeSoundReady()) {
+					playDragScrapeSound(level, corpse, core.pos, (float) Math.sqrt(horizSpeedSq));
+				}
+				if (cfg.bloodEnabled && cfg.bloodPoolEnabled && corpse.bloodProfile.hasBlood()
+					&& corpse.simulation.getAgeSeconds() < 16.0f && corpse.consumeDragBloodTrailReady()) {
+					spawnCombatBloodSpatter(level, core.pos.x, core.pos.y, core.pos.z, corpse.bloodProfile, 0.85f);
+				}
+			}
+		}
+	}
+
+	public boolean heaveAndReleaseDraggedCorpse(LocalPlayer player) {
+		RagdollCorpse corpse = this.grabbedCorpse;
+		if (corpse == null || player == null || !this.corpsesByEntityId.containsKey(corpse.entityId)) {
+			releaseGrabbedCorpse(player);
+			return false;
+		}
+		RagdollConfig cfg = RagdollConfig.get();
+		Vec3 look = player.getLookAngle();
+		Vector3f lookVec = new Vector3f((float) look.x, (float) look.y, (float) look.z);
+		boolean heaved = corpse.simulation.heaveAndReleaseGrab(lookVec, cfg.corpseGrabStrength);
+		corpse.setBeingDragged(false);
+		this.grabbedCorpse = null;
+		this.grabHudRefreshTimer = 0.0f;
+		if (heaved && cfg.impactSounds && player.level() instanceof ClientLevel level) {
+			Vector3f p = corpse.getCorePosition();
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.NEUTRAL, 0.45f, 0.78f, false);
+		}
+		return heaved;
+	}
+
+	private void releaseGrabbedCorpse(LocalPlayer player) {
+		if (this.grabbedCorpse != null) {
+			this.grabbedCorpse.simulation.releaseGrab();
+			// Resets despawnElapsedSeconds to 0 so full disappearance countdown restarts fresh after drag ends
+			this.grabbedCorpse.setBeingDragged(false);
+			this.grabbedCorpse = null;
+		}
+		this.grabHudRefreshTimer = 0.0f;
+	}
+
+	private static void playGrabStartSound(ClientLevel level, RagdollCorpse corpse, Vector3f p) {
+		if (corpse.isMetallic || corpse.armorAudioStyle == RagdollCorpse.ArmorAudioStyle.PLATE) {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.CHAIN_HIT, SoundSource.NEUTRAL, 0.45f, 0.85f, false);
+		} else if (corpse.isSkeletal) {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_HIT, SoundSource.NEUTRAL, 0.45f, corpse.basePitch, false);
+		} else {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.WOOL_STEP, SoundSource.NEUTRAL, 0.45f, 0.78f, false);
+		}
+	}
+
+	private static void playDragScrapeSound(ClientLevel level, RagdollCorpse corpse, Vector3f p, float speed) {
+		float vol = Mth.clamp(0.14f + speed * 0.08f, 0.14f, 0.42f);
+		float jitter = (level.random.nextFloat() - 0.5f) * 0.12f;
+		if (corpse.isMetallic || corpse.armorAudioStyle == RagdollCorpse.ArmorAudioStyle.PLATE) {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.CHAIN_STEP, SoundSource.NEUTRAL, vol * 1.15f, Mth.clamp(0.76f + jitter, 0.60f, 0.96f), false);
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.METAL_STEP, SoundSource.NEUTRAL, vol * 0.85f, Mth.clamp(0.80f + jitter, 0.62f, 1.00f), false);
+		} else if (corpse.armorAudioStyle == RagdollCorpse.ArmorAudioStyle.CHAIN) {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.CHAIN_STEP, SoundSource.NEUTRAL, vol, Mth.clamp(0.88f + jitter, 0.70f, 1.08f), false);
+		} else if (corpse.isSkeletal) {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_STEP, SoundSource.NEUTRAL, vol, Mth.clamp(corpse.basePitch + jitter, 0.70f, 1.30f), false);
+		} else {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.PACKED_MUD_STEP, SoundSource.NEUTRAL, vol * 0.85f, Mth.clamp(0.72f + jitter, 0.56f, 0.92f), false);
+		}
+	}
+
+	/**
+	 * Supplements the skeleton's own collapsing anatomical limbs/head/ribcage with 7-9 compact
+	 * physical rib/joint bone shards + bone dust so the shatter reads richly on the ground and
+	 * produces cascading staggered bone clatter as pieces bounce and settle.
+	 */
+	private void spawnSkeletonCollapseBoneShards(
+		ClientLevel level,
+		RagdollCorpse corpse,
+		Vector3f impactDir,
+		RagdollConfig cfg,
+		PhysicsConfig physCfg
+	) {
+		RandomSource rng = level.random;
+		Vector3f corePos = corpse.getCorePosition();
+		BloodParticleEffects.spawnBoneShatterDust(level, corePos, corpse.isWitherSkeleton);
+
+		Vector3f blowDir = (impactDir != null && impactDir.lengthSquared() > 1e-4f)
+			? new Vector3f(impactDir).normalize()
+			: new Vector3f();
+		RigidBodyPart core = corpse.simulation.getRootPart();
+		Vector3f baseVel = core != null ? new Vector3f(core.vel).mul(0.55f) : new Vector3f();
+		float shardLifetime = Math.min(20.0f, cfg.corpseLifetimeSeconds);
+		int count = 7 + rng.nextInt(3); // 7 to 9 compact rib/joint bone shards
+
+		for (int i = 0; i < count; i++) {
+			float angle = (float) ((i / (double) count) * Math.PI * 2.0 + (rng.nextFloat() - 0.5f) * 0.65f);
+			float radius = 0.08f + rng.nextFloat() * 0.22f;
+			Vector3f pos = new Vector3f(
+				corePos.x + (float) Math.cos(angle) * radius,
+				corePos.y + (rng.nextFloat() - 0.35f) * 0.62f,
+				corePos.z + (float) Math.sin(angle) * radius
+			);
+			float outSpeed = 1.15f + rng.nextFloat() * 2.05f;
+			Vector3f vel = new Vector3f(
+				baseVel.x + (float) Math.cos(angle) * outSpeed + blowDir.x * (0.65f + rng.nextFloat() * 0.85f),
+				Math.max(0.45f, baseVel.y + 0.65f + rng.nextFloat() * 1.95f),
+				baseVel.z + (float) Math.sin(angle) * outSpeed + blowDir.z * (0.65f + rng.nextFloat() * 0.85f)
+			);
+			Item shardItem = (corpse.isWitherSkeleton && (i % 3 == 0)) ? Items.COAL : Items.BONE;
+			float visScale = 0.50f + rng.nextFloat() * 0.22f;
+			addItemProp(new RigidItemProp(
+				RigidItemProp.PropKind.BONE_GIB,
+				new ItemStack(shardItem),
+				pos,
+				randomQuat(rng),
+				vel,
+				randomAngVel(rng, 18.0f),
+				new Vector3f(0.13f, 0.038f, 0.055f),
+				1.35f,
+				visScale,
+				true,
+				BloodProfile.NONE,
+				shardLifetime,
+				physCfg
+			));
+		}
+	}
+
+	private static void playSkeletonCollapseSound(ClientLevel level, RagdollCorpse corpse) {
+		Vector3f p = corpse.getCorePosition();
+		float pitch = Mth.clamp(corpse.basePitch, 0.72f, 1.25f);
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_BREAK, SoundSource.NEUTRAL, 0.95f, pitch * 0.96f, false);
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_HIT, SoundSource.NEUTRAL, 0.82f, pitch * 1.18f, false);
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.SKELETON_STEP, SoundSource.NEUTRAL, 0.72f, pitch * 1.05f, false);
+	}
+
+	private static void playCollapsedBoneImpactSound(
+		ClientLevel level,
+		RagdollCorpse corpse,
+		RagdollSimulation.BoneImpactEvent ev
+	) {
+		Vector3f p = ev.pos();
+		float strength = Mth.clamp((ev.speed() - 0.62f) / 4.2f, 0.10f, 1.0f);
+		float rolePitch = switch (ev.role()) {
+			case HEAD -> 0.84f;
+			case CORE -> 0.94f;
+			case LEG -> 1.10f;
+			default -> 1.24f;
+		};
+		float pitch = Mth.clamp(corpse.basePitch * rolePitch + (level.random.nextFloat() - 0.5f) * 0.26f, 0.72f, 1.56f);
+		float vol = Mth.clamp(0.22f + strength * 0.48f, 0.22f, 0.72f);
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_HIT, SoundSource.NEUTRAL, vol, pitch, false);
+		level.playLocalSound(p.x, p.y, p.z, SoundEvents.BONE_BLOCK_FALL, SoundSource.NEUTRAL, vol * 0.82f, Mth.clamp(pitch * 0.92f, 0.68f, 1.48f), false);
+		if (ev.speed() > 1.75f) {
+			level.playLocalSound(p.x, p.y, p.z, SoundEvents.SKELETON_STEP, SoundSource.NEUTRAL, vol * 0.62f, Mth.clamp(pitch * 1.08f, 0.82f, 1.56f), false);
+		}
+		if (corpse.hasArmor && ev.speed() > 1.45f) {
+			playArmorCrashLayers(level, p, corpse, strength * 0.85f, ev.role() != RigidBodyPart.PartRole.CORE);
+		}
 	}
 
 	private static float computeBashWeight(LocalPlayer player) {
@@ -2136,6 +2852,7 @@ public final class RagdollManager {
 			for (RagdollCorpse corpse : this.corpsesByEntityId.values()) {
 				corpse.submitBloodPools(level, poseStack, submitNodeCollector, cameraPos, cfg);
 				corpse.submitStuckArrows(level, poseStack, submitNodeCollector, cameraPos, cfg);
+				corpse.submitWounds(level, poseStack, submitNodeCollector, cameraPos, cfg);
 			}
 		}
 		for (int i = 0; i < this.itemProps.size(); i++) {
@@ -2190,6 +2907,7 @@ public final class RagdollManager {
 				if (corpse.isVisible(frustum, cameraPos)) {
 					corpse.render(level, poseStack, bufferSource, cameraPos, cfg);
 					corpse.renderStuckArrows(level, poseStack, bufferSource, cameraPos, cfg);
+					corpse.renderWounds(level, poseStack, bufferSource, cameraPos, cfg);
 				}
 				corpse.renderBloodPools(level, poseStack, bufferSource, cameraPos, cfg);
 			}

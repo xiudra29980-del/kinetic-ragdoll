@@ -206,10 +206,115 @@ public final class RagdollSimulation {
 
 	private ActiveStaggerState activeStagger;
 	private WallPinConstraint wallPin;
+	private SpiderCurlState spiderCurl;
+	private PigTipState pigTip;
+	private GrabConstraint grabConstraint;
+	private boolean collapsedSkeleton;
+	private float collapseCollisionGraceSeconds;
+	private float[] boneImpactCooldowns = new float[0];
+	private final List<BoneImpactEvent> pendingBoneImpacts = new ArrayList<>(12);
 	private float waterBuoyancyScale = 1.85f;
 	private boolean inWaterThisStep;
+	private boolean inLavaThisStep;
 	private float maxWaterSplashSpeed;
 	private final Vector3f maxWaterSplashPos = new Vector3f();
+	private float maxLavaSplashSpeed;
+	private final Vector3f maxLavaSplashPos = new Vector3f();
+	private float fireSeconds;
+	private boolean waterExtinguishedEvent;
+
+	public record BoneImpactEvent(int partIndex, RigidBodyPart.PartRole role, Vector3f pos, float speed) {
+	}
+
+	/**
+	 * Dedicated side-topple assist for Minecraft Pigs (wide boxy torso on 4 short stubby legs)
+	 * so dead pigs smoothly flop onto their flank instead of freezing upright on all 4 legs.
+	 */
+	private static final class PigTipState {
+		final RigidBodyPart body;
+		final Vector3f bodyUpLocal = new Vector3f(0.0f, 1.0f, 0.0f);
+		final Vector3f spineFwdLocal = new Vector3f(0.0f, 0.0f, 1.0f);
+		final float rollSign;
+		float elapsed;
+
+		PigTipState(RigidBodyPart body, Vector3f spineFwdWorld, float rollSign) {
+			this.body = body;
+			this.rollSign = rollSign >= 0.0f ? 1.0f : -1.0f;
+			body.rot.transformInverse(new Vector3f(0.0f, 1.0f, 0.0f), this.bodyUpLocal).normalize();
+			body.rot.transformInverse(new Vector3f(spineFwdWorld).normalize(), this.spineFwdLocal).normalize();
+		}
+	}
+
+	/**
+	 * Realistic dead-spider hydraulic pressure loss: gently flips the spider onto its back
+	 * (legs pointing up) and pulls all 8 legs inward over its upturned belly into a tight curl.
+	 */
+	public static final class SpiderCurlState {
+		final RigidBodyPart body;
+		final Vector3f bodyUpLocal = new Vector3f(0.0f, 1.0f, 0.0f);
+		final Vector3f bellyDirLocal = new Vector3f(0.0f, -1.0f, 0.0f);
+		final Vector3f forwardLocal = new Vector3f(0.0f, 0.0f, 1.0f);
+		final float rollSign;
+		final boolean allowFlipAssist;
+		float elapsed;
+		boolean curlFinished;
+
+		SpiderCurlState(RigidBodyPart body, Vector3f forwardWorld, float rollSign, boolean allowFlipAssist) {
+			this.body = body;
+			this.rollSign = rollSign >= 0.0f ? 1.0f : -1.0f;
+			this.allowFlipAssist = allowFlipAssist;
+			body.rot.transformInverse(new Vector3f(0.0f, 1.0f, 0.0f), this.bodyUpLocal).normalize();
+			this.bellyDirLocal.set(this.bodyUpLocal).negate();
+			if (forwardWorld != null && forwardWorld.lengthSquared() > 1e-4f) {
+				body.rot.transformInverse(new Vector3f(forwardWorld).normalize(), this.forwardLocal).normalize();
+			} else {
+				body.rot.transformInverse(new Vector3f(0.0f, 0.0f, 1.0f), this.forwardLocal).normalize();
+			}
+		}
+	}
+
+	/**
+	 * Weight-respecting player grab & drag constraint: applies a force-clamped spring-damper
+	 * at the grabbed limb point so light bones can be lifted while heavy corpses drag across
+	 * terrain with real friction and sluggish inertia (Iron Golems resist lifting entirely).
+	 */
+	public static final class GrabConstraint {
+		public final RigidBodyPart part;
+		public final Vector3f grabLocal = new Vector3f();
+		public final Vector3f targetWorld = new Vector3f();
+		public final float connectedMass;
+		public final float armorWeightFactor;
+		public float strengthScale;
+		float pullWallPinElapsed;
+
+		final Vector3f rWorld = new Vector3f();
+		final Vector3f pWorld = new Vector3f();
+		final Vector3f vPoint = new Vector3f();
+		final Vector3f err = new Vector3f();
+		final Vector3f force = new Vector3f();
+		final Matrix3f invI = new Matrix3f();
+
+		GrabConstraint(RigidBodyPart part, Vector3f hitPointWorld, float connectedMass, float armorWeightFactor, float strengthScale) {
+			this.part = part;
+			this.connectedMass = Math.max(1.5f, connectedMass);
+			this.armorWeightFactor = Math.max(1.0f, armorWeightFactor);
+			this.strengthScale = Math.max(0.35f, strengthScale);
+			Vector3f rel = new Vector3f(hitPointWorld).sub(part.pos);
+			part.rot.transformInverse(rel, this.grabLocal);
+			this.grabLocal.x = Math.max(-part.halfExtents.x * 0.80f, Math.min(part.halfExtents.x * 0.80f, this.grabLocal.x));
+			this.grabLocal.y = Math.max(-part.halfExtents.y * 0.80f, Math.min(part.halfExtents.y * 0.80f, this.grabLocal.y));
+			this.grabLocal.z = Math.max(-part.halfExtents.z * 0.80f, Math.min(part.halfExtents.z * 0.80f, this.grabLocal.z));
+			this.targetWorld.set(hitPointWorld);
+		}
+
+		public Vector3f getGrabPointWorld(Vector3f out) {
+			return this.part.rot.transform(this.grabLocal, out).add(this.part.pos);
+		}
+
+		public float getEffectiveDraggedMass() {
+			return this.connectedMass * this.armorWeightFactor;
+		}
+	}
 
 	public RagdollSimulation(PhysicsConfig config) {
 		this.config = config;
@@ -227,6 +332,37 @@ public final class RagdollSimulation {
 		return this.inWaterThisStep;
 	}
 
+	public boolean isInLava() {
+		return this.inLavaThisStep;
+	}
+
+	public boolean isOnFire() {
+		return this.fireSeconds > 0.0f || this.inLavaThisStep;
+	}
+
+	public void ignite(float durationSeconds) {
+		if (durationSeconds > this.fireSeconds) {
+			this.fireSeconds = durationSeconds;
+		}
+	}
+
+	public float consumeLavaSplash(Vector3f outPos) {
+		float v = this.maxLavaSplashSpeed;
+		if (v > 0.0f && outPos != null) {
+			outPos.set(this.maxLavaSplashPos);
+		}
+		this.maxLavaSplashSpeed = 0.0f;
+		return v;
+	}
+
+	public boolean consumeWaterExtinguishEvent() {
+		if (this.waterExtinguishedEvent) {
+			this.waterExtinguishedEvent = false;
+			return true;
+		}
+		return false;
+	}
+
 	public boolean isActiveStaggering() {
 		return this.activeStagger != null;
 	}
@@ -241,6 +377,356 @@ public final class RagdollSimulation {
 
 	public boolean isPinnedToWall() {
 		return this.wallPin != null;
+	}
+
+	public boolean isSpiderCurling() {
+		return this.spiderCurl != null;
+	}
+
+	public boolean isCollapsedSkeleton() {
+		return this.collapsedSkeleton;
+	}
+
+	public boolean isGrabbed() {
+		return this.grabConstraint != null;
+	}
+
+	public GrabConstraint getGrabConstraint() {
+		return this.grabConstraint;
+	}
+
+	/**
+	 * Computes total mass of the joint-connected component containing {@code startPart}.
+	 * For an intact corpse this equals the full body mass; for a collapsed skeleton bone it
+	 * equals just that individual bone so single skulls/limbs feel realistically light to pick up.
+	 */
+	public float computeConnectedComponentMass(RigidBodyPart startPart) {
+		if (startPart == null) {
+			return getTotalMass();
+		}
+		if (this.joints.isEmpty()) {
+			return startPart.mass;
+		}
+		Set<Integer> visited = new HashSet<>();
+		List<RigidBodyPart> queue = new ArrayList<>(this.parts.size());
+		visited.add(startPart.index);
+		queue.add(startPart);
+		float massSum = startPart.mass;
+		int head = 0;
+		while (head < queue.size()) {
+			RigidBodyPart curr = queue.get(head++);
+			for (int i = 0; i < this.joints.size(); i++) {
+				RagdollJoint j = this.joints.get(i);
+				RigidBodyPart next = null;
+				if (j.parent == curr) {
+					next = j.child;
+				} else if (j.child == curr) {
+					next = j.parent;
+				}
+				if (next != null && visited.add(next.index)) {
+					massSum += next.mass;
+					queue.add(next);
+				}
+			}
+		}
+		return massSum;
+	}
+
+	public boolean startGrab(RigidBodyPart part, Vector3f hitPointWorld, float armorWeightFactor, float strengthScale) {
+		if (part == null || hitPointWorld == null) {
+			return false;
+		}
+		cancelActiveStagger();
+		float compMass = computeConnectedComponentMass(part);
+		this.grabConstraint = new GrabConstraint(part, hitPointWorld, compMass, armorWeightFactor, strengthScale);
+		wakeUp();
+		return true;
+	}
+
+	public void updateGrabTarget(Vector3f targetWorld, float strengthScale) {
+		if (this.grabConstraint != null && targetWorld != null) {
+			this.grabConstraint.targetWorld.set(targetWorld);
+			this.grabConstraint.strengthScale = Math.max(0.35f, strengthScale);
+			wakeUp();
+		}
+	}
+
+	public void releaseGrab() {
+		if (this.grabConstraint != null) {
+			this.grabConstraint = null;
+			wakeUp();
+		}
+	}
+
+	/**
+	 * Heaves the currently grabbed corpse/bone forward with mass-scaled force and releases grab.
+	 */
+	public boolean heaveAndReleaseGrab(Vector3f lookDirWorld, float strengthScale) {
+		GrabConstraint grab = this.grabConstraint;
+		if (grab == null || lookDirWorld == null || lookDirWorld.lengthSquared() < 1e-4f) {
+			releaseGrab();
+			return false;
+		}
+		Vector3f dir = new Vector3f(lookDirWorld).normalize();
+		float effMass = grab.getEffectiveDraggedMass();
+		// Heavy corpses barely budge on heave; light bones / zombies toss convincingly with low arc
+		float launchSpeed = Math.max(0.85f, Math.min(7.8f, (460.0f * strengthScale) / (effMass + 32.0f)));
+		float liftSpeed = Math.min(2.1f, launchSpeed * 0.32f);
+		Vector3f heaveVel = new Vector3f(dir.x * launchSpeed, dir.y * launchSpeed * 0.45f + liftSpeed, dir.z * launchSpeed);
+
+		if (this.joints.isEmpty()) {
+			grab.part.vel.add(heaveVel);
+			grab.part.angVel.add(
+				(dir.z) * Math.min(5.0f, launchSpeed * 0.7f),
+				0.0f,
+				(-dir.x) * Math.min(5.0f, launchSpeed * 0.7f)
+			);
+		} else {
+			Vector3f grabPt = grab.getGrabPointWorld(new Vector3f());
+			Vector3f imp = new Vector3f(heaveVel).mul(grab.connectedMass);
+			unpinFromWall();
+			applyImpulseAtPoint(grabPt, imp, 0.72f, launchSpeed * 1.25f);
+		}
+		this.grabConstraint = null;
+		wakeUp();
+		return true;
+	}
+
+	/**
+	 * Activates realistic dead-spider hydraulic pressure loss: flips spider belly-up
+	 * and curls all 8 legs inward over its sternum.
+	 */
+	public boolean activateSpiderDeathCurl(Vector3f impactDirWorld, boolean isExplosion, long seed) {
+		if (this.rootPart == null) {
+			return false;
+		}
+		int legCount = 0;
+		for (int i = 0; i < this.parts.size(); i++) {
+			if (this.parts.get(i).role == RigidBodyPart.PartRole.LEG) {
+				legCount++;
+			}
+		}
+		if (legCount < 6) {
+			return false;
+		}
+
+		RigidBodyPart head = findPartByRole(RigidBodyPart.PartRole.HEAD);
+		Vector3f fwdWorld = new Vector3f(0.0f, 0.0f, 1.0f);
+		if (head != null) {
+			Vector3f d = new Vector3f(head.pos).sub(this.rootPart.pos);
+			d.y = 0.0f;
+			if (d.lengthSquared() > 1e-4f) {
+				fwdWorld.set(d).normalize();
+			}
+		}
+		float rollSign;
+		if (impactDirWorld != null && (impactDirWorld.x * impactDirWorld.x + impactDirWorld.z * impactDirWorld.z) > 1e-4f) {
+			Vector3f hImp = new Vector3f(impactDirWorld.x, 0.0f, impactDirWorld.z).normalize();
+			float crossY = fwdWorld.x * hImp.z - fwdWorld.z * hImp.x;
+			rollSign = Math.abs(crossY) > 0.12f ? (crossY >= 0.0f ? -1.0f : 1.0f) : ((seed & 1L) == 0L ? 1.0f : -1.0f);
+		} else {
+			rollSign = (seed & 1L) == 0L ? 1.0f : -1.0f;
+		}
+
+		this.spiderCurl = new SpiderCurlState(this.rootPart, fwdWorld, rollSign, !isExplosion);
+
+		// Program each spider leg's passive elastic flexor curl target (reflexBias):
+		// Because Minecraft spider legs are rigid straight 1-piece rods without knees, pulling them
+		// past 90 deg toward the centerline fuses all 8 sticks into a weird vertical chimney.
+		// Instead, keep each leg's front-to-back fan and slight outward V-opening (~55-64 deg above
+		// horizontal when belly-up) with subtle per-leg organic variation so dead spiders lie on
+		// their back with 8 clearly separated, naturally curled legs!
+		Vector3f bellyW = this.rootPart.rot.transform(this.spiderCurl.bellyDirLocal, new Vector3f()).normalize();
+		Random curlRng = new Random(seed ^ 0x51d3c01L);
+		Vector3f pivotW = new Vector3f();
+		Vector3f legDirW = new Vector3f();
+		Vector3f legHoriz = new Vector3f();
+		Vector3f fwdPart = new Vector3f();
+		Vector3f latPart = new Vector3f();
+		Vector3f targetDirW = new Vector3f();
+		Quaternionf qWorldCurl = new Quaternionf();
+		Quaternionf qChildConj = new Quaternionf();
+		for (int i = 0; i < this.joints.size(); i++) {
+			RagdollJoint j = this.joints.get(i);
+			if (j.child.role != RigidBodyPart.PartRole.LEG) {
+				continue;
+			}
+			j.child.getPivotWorldPos(pivotW);
+			legDirW.set(j.child.pos).sub(pivotW);
+			if (legDirW.lengthSquared() < 1e-5f) {
+				continue;
+			}
+			legDirW.normalize();
+			float alongBelly = legDirW.dot(bellyW);
+			legHoriz.set(legDirW).fma(-alongBelly, bellyW);
+			float fwdDot = legHoriz.dot(fwdWorld);
+			fwdPart.set(fwdWorld).mul(fwdDot);
+			latPart.set(legHoriz).sub(fwdPart);
+
+			float bellyWeight = 0.72f + curlRng.nextFloat() * 0.16f;
+			float latWeight = 0.46f + curlRng.nextFloat() * 0.16f;
+			float fwdWeight = 0.70f + curlRng.nextFloat() * 0.18f;
+			targetDirW.set(bellyW).mul(bellyWeight).fma(latWeight, latPart).fma(fwdWeight, fwdPart);
+			if (targetDirW.lengthSquared() < 1e-5f) {
+				targetDirW.set(bellyW);
+			} else {
+				targetDirW.normalize();
+			}
+			qWorldCurl.rotationTo(legDirW, targetDirW);
+			// reflexBias = qChild^-1 * qWorldCurl * qChild  =>  restRelRot * reflexBias = qParent^-1 * qWorldCurl * qChild
+			j.child.rot.conjugate(qChildConj);
+			j.reflexBias.set(qChildConj).mul(qWorldCurl).mul(j.child.rot).normalize();
+		}
+
+		// Coherent whole-body flip-over kick: modest COM death-spasm hop + coherent rotation around
+		// the rolling-side shoulder pivot (v_i = lift + omega x r_i) so all 8 legs roll over cleanly
+		// without clamping away the roll difference or jamming the down-side legs into the floor.
+		if (!isExplosion) {
+			Vector3f rollAxis = new Vector3f(fwdWorld).mul(rollSign);
+			Vector3f sideAxis = new Vector3f(rollAxis.z, 0.0f, -rollAxis.x);
+			float rollOmega = 8.4f;
+			Vector3f pivot = new Vector3f(this.rootPart.pos).fma(-0.18f, sideAxis);
+			float hopLift = 3.1f;
+			Vector3f r = new Vector3f();
+			Vector3f tang = new Vector3f();
+			for (int i = 0; i < this.parts.size(); i++) {
+				RigidBodyPart p = this.parts.get(i);
+				r.set(p.pos).sub(pivot);
+				tang.set(rollAxis).mul(rollOmega).cross(r);
+				p.vel.add(tang);
+				p.vel.y += hopLift;
+				p.angVel.fma(rollOmega, rollAxis);
+			}
+		}
+		wakeUp();
+		return true;
+	}
+
+	/**
+	 * True anatomical skeleton collapse: severs all articulated joints so the skeleton's own
+	 * head, ribcage, arms, and legs (plus worn armor & stuck arrows) collapse into a rattling
+	 * pile of independent colliding rigid bones.
+	 */
+	public boolean collapseSkeletonJoints(Vector3f impactDirWorld, long seed) {
+		if (this.parts.size() <= 1 || this.collapsedSkeleton) {
+			return false;
+		}
+		cancelActiveStagger();
+		unpinFromWall();
+		this.joints.clear();
+		this.collapsedSkeleton = true;
+		// Brief grace window prevents immediate socket-overlap pop on frame 0 before bones separate
+		this.collapseCollisionGraceSeconds = 0.12f;
+		this.boneImpactCooldowns = new float[this.parts.size()];
+		this.pendingBoneImpacts.clear();
+
+		Random rng = new Random(seed ^ 0x4b01e5L);
+		Vector3f center = this.rootPart != null ? new Vector3f(this.rootPart.pos) : new Vector3f();
+		Vector3f blowDir = (impactDirWorld != null && impactDirWorld.lengthSquared() > 1e-4f)
+			? new Vector3f(impactDirWorld).normalize()
+			: new Vector3f();
+
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			Vector3f out = new Vector3f(p.pos).sub(center);
+			out.y = 0.0f;
+			if (out.lengthSquared() < 1e-4f) {
+				float ang = rng.nextFloat() * (float) (Math.PI * 2.0);
+				out.set((float) Math.cos(ang), 0.0f, (float) Math.sin(ang));
+			} else {
+				out.normalize();
+			}
+			float radialDrift = p.role == RigidBodyPart.PartRole.HEAD
+				? (0.95f + rng.nextFloat() * 0.85f)
+				: (p.role == RigidBodyPart.PartRole.CORE ? (0.45f + rng.nextFloat() * 0.45f) : (0.85f + rng.nextFloat() * 0.90f));
+			p.vel.x += out.x * radialDrift + blowDir.x * 0.65f + (rng.nextFloat() - 0.5f) * 0.65f;
+			p.vel.z += out.z * radialDrift + blowDir.z * 0.65f + (rng.nextFloat() - 0.5f) * 0.65f;
+			if (p.role == RigidBodyPart.PartRole.LEG) {
+				p.vel.y += 0.25f + rng.nextFloat() * 0.45f;
+			} else if (p.role == RigidBodyPart.PartRole.HEAD) {
+				p.vel.y += 0.85f + rng.nextFloat() * 0.60f;
+			} else if (p.role == RigidBodyPart.PartRole.ARM) {
+				p.vel.y += 0.55f + rng.nextFloat() * 0.55f;
+			} else {
+				p.vel.y += 0.35f + rng.nextFloat() * 0.40f;
+			}
+			p.angVel.add(
+				(rng.nextFloat() - 0.5f) * 9.5f,
+				(rng.nextFloat() - 0.5f) * 7.5f,
+				(rng.nextFloat() - 0.5f) * 9.5f
+			);
+		}
+		wakeUp();
+		return true;
+	}
+
+	/**
+	 * Dedicated side-collapse for Minecraft Pigs (wide boxy torso on 4 short stubby legs):
+	 * rolls the pig coherently around its falling-side foot hinge (verified right-hand-rule pivot)
+	 * and folds all 4 stubby legs sideways so pigs smoothly flop onto their flank instead of standing dead.
+	 */
+	public void applyPigSideCollapse(Vector3f impactDirWorld, long seed) {
+		if (this.rootPart == null) {
+			return;
+		}
+		RigidBodyPart head = findPartByRole(RigidBodyPart.PartRole.HEAD);
+		Vector3f spineFwd = new Vector3f(0.0f, 0.0f, 1.0f);
+		if (head != null) {
+			Vector3f d = new Vector3f(head.pos).sub(this.rootPart.pos);
+			d.y = 0.0f;
+			if (d.lengthSquared() > 1e-4f) {
+				spineFwd.set(d).normalize();
+			}
+		}
+		// Right-hand rule: rollAxis = spineFwd * rollSign; sideAxis = up x rollAxis;
+		// positive roll around rollAxis tips top (+up) toward -sideAxis over the -sideAxis foot hinge!
+		Vector3f baseRight = new Vector3f(spineFwd.z, 0.0f, -spineFwd.x);
+		float rollSign;
+		if (impactDirWorld != null && (impactDirWorld.x * impactDirWorld.x + impactDirWorld.z * impactDirWorld.z) > 1e-4f) {
+			float sideDot = impactDirWorld.x * baseRight.x + impactDirWorld.z * baseRight.z;
+			rollSign = Math.abs(sideDot) > 0.12f ? (sideDot >= 0.0f ? -1.0f : 1.0f) : ((seed & 1L) == 0L ? 1.0f : -1.0f);
+		} else {
+			rollSign = (seed & 1L) == 0L ? 1.0f : -1.0f;
+		}
+
+		Vector3f rollAxis = new Vector3f(spineFwd).mul(rollSign);
+		Vector3f sideAxis = new Vector3f(rollAxis.z, 0.0f, -rollAxis.x);
+
+		float minY = this.rootPart.pos.y;
+		Matrix3f mat = new Matrix3f();
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			minY = Math.min(minY, p.pos.y - computeWorldHalfY(p, mat));
+		}
+		Vector3f pivot = new Vector3f(this.rootPart.pos.x, minY, this.rootPart.pos.z).fma(-0.22f, sideAxis);
+		float rollOmega = 6.2f;
+		Vector3f r = new Vector3f();
+		Vector3f tang = new Vector3f();
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			r.set(p.pos).sub(pivot);
+			tang.set(rollAxis).mul(rollOmega).cross(r);
+			p.vel.add(tang);
+			p.angVel.fma(rollOmega, rollAxis);
+			if (p.role == RigidBodyPart.PartRole.LEG) {
+				p.vel.fma(1.65f, sideAxis);
+			}
+		}
+
+		// Program world-exact sideways buckle on all 4 stubby pig legs regardless of facing yaw
+		Vector3f downW = new Vector3f(0.0f, -1.0f, 0.0f);
+		Vector3f buckleDirW = new Vector3f(downW).fma(0.85f, sideAxis).normalize();
+		Quaternionf qBuckleW = new Quaternionf().rotationTo(downW, buckleDirW);
+		Quaternionf qChildConj = new Quaternionf();
+		for (int i = 0; i < this.joints.size(); i++) {
+			RagdollJoint j = this.joints.get(i);
+			if (j.child.role == RigidBodyPart.PartRole.LEG) {
+				j.child.rot.conjugate(qChildConj);
+				j.reflexBias.set(qChildConj).mul(qBuckleW).mul(j.child.rot).normalize();
+			}
+		}
+		this.pigTip = new PigTipState(this.rootPart, spineFwd, rollSign);
+		wakeUp();
 	}
 
 	public boolean isWallPinLocked() {
@@ -553,6 +1039,41 @@ public final class RagdollSimulation {
 		return v;
 	}
 
+	public int drainBoneImpactEvents(List<BoneImpactEvent> out) {
+		int count = this.pendingBoneImpacts.size();
+		if (count > 0) {
+			out.addAll(this.pendingBoneImpacts);
+			this.pendingBoneImpacts.clear();
+		}
+		return count;
+	}
+
+	/**
+	 * Applies an impulse strictly to ONE rigid body part without spreading across other parts.
+	 * Used for hitting an individual bone of a collapsed skeleton so neighboring bones only move if collided into.
+	 */
+	public void applyImpulseToPart(RigidBodyPart targetPart, Vector3f worldPoint, Vector3f impulse, float maxDeltaSpeed) {
+		if (targetPart == null || impulse == null || impulse.lengthSquared() < 1e-8f) {
+			return;
+		}
+		wakeUp();
+		Vector3f localImp = new Vector3f(impulse);
+		if (Float.isFinite(maxDeltaSpeed) && maxDeltaSpeed > 0.0f) {
+			float maxImp = maxDeltaSpeed * targetPart.mass;
+			float impSq = localImp.lengthSquared();
+			if (impSq > maxImp * maxImp) {
+				localImp.mul(maxImp / (float) Math.sqrt(impSq));
+			}
+		}
+		Vector3f r = worldPoint != null ? new Vector3f(worldPoint).sub(targetPart.pos) : new Vector3f();
+		float rLen = r.length();
+		if (rLen > 0.45f) {
+			r.mul(0.45f / rLen);
+		}
+		targetPart.computeWorldInvInertia(this.tmpInvI);
+		targetPart.applyImpulseAtOffset(localImp, r, this.tmpInvI);
+	}
+
 	public void wakeUp() {
 		this.sleeping = false;
 		this.sleepTimerSeconds = 0.0f;
@@ -757,6 +1278,9 @@ public final class RagdollSimulation {
 
 	void advanceAge(float dt) {
 		this.ageSeconds += dt;
+		if (this.fireSeconds > 0.0f && !this.inLavaThisStep) {
+			this.fireSeconds = Math.max(0.0f, this.fireSeconds - dt);
+		}
 	}
 
 	void collectNearbyBlockColliders(WorldCollider collider, float dt) {
@@ -839,7 +1363,7 @@ public final class RagdollSimulation {
 		for (int i = 0; i < this.parts.size(); i++) {
 			RigidBodyPart p = this.parts.get(i);
 			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z);
-			if (fluid.submergedFactor() > 0.15f) {
+			if (fluid.submergedFactor() > 0.15f && (!fluid.isLava() || !p.wasInLava)) {
 				return true;
 			}
 		}
@@ -963,6 +1487,7 @@ public final class RagdollSimulation {
 		float linDrag = Math.max(0.0f, 1.0f - this.config.linearAirDrag() * h);
 		float angDrag = Math.max(0.0f, 1.0f - this.config.angularAirDrag() * h);
 		this.inWaterThisStep = false;
+		this.inLavaThisStep = false;
 
 		// 1. Integrate forces & predict positions/orientations
 		for (int i = 0; i < this.parts.size(); i++) {
@@ -979,6 +1504,7 @@ public final class RagdollSimulation {
 			float subHalf = Math.max(0.16f, p.boundingRadius * 0.55f);
 			WorldCollider.FluidSample fluid = collider.sampleFluid(p.pos.x, p.pos.y, p.pos.z, subHalf);
 			boolean nowInWater = fluid.submergedFactor() > 0.12f && !fluid.isLava();
+			boolean nowInLava = fluid.submergedFactor() > 0.12f && fluid.isLava();
 			if (!p.wasInWater && nowInWater) {
 				float entrySpeed = Math.abs(p.vel.y) + p.vel.length() * 0.25f;
 				if (entrySpeed > this.maxWaterSplashSpeed) {
@@ -986,36 +1512,64 @@ public final class RagdollSimulation {
 					this.maxWaterSplashPos.set(p.pos);
 				}
 			}
+			if (!p.wasInLava && nowInLava) {
+				float entrySpeed = Math.max(1.8f, Math.abs(p.vel.y) + p.vel.length() * 0.25f);
+				if (entrySpeed > this.maxLavaSplashSpeed) {
+					this.maxLavaSplashSpeed = entrySpeed;
+					this.maxLavaSplashPos.set(p.pos);
+				}
+				ignite(8.5f);
+			}
 			p.wasInWater = nowInWater;
-			p.inWater = fluid.submergedFactor() > 0.05f;
+			p.inWater = fluid.submergedFactor() > 0.05f && !fluid.isLava();
+			p.wasInLava = nowInLava;
+			p.inLava = fluid.submergedFactor() > 0.05f && fluid.isLava();
 
 			if (fluid.submergedFactor() > 0.0f) {
-				this.inWaterThisStep = true;
 				float sub = fluid.submergedFactor();
 				boolean lava = fluid.isLava();
-				float buoy = lava ? 0.85f : this.waterBuoyancyScale;
-				// Archimedian buoyancy: equilibrium sits cleanly at ~54% submerged right at the waterline
-				p.vel.y += (-this.config.gravity() * buoy) * sub * h;
+				if (lava) {
+					this.inLavaThisStep = true;
+					ignite(8.0f);
+					// Viscous molten lava: buoyancy < 1.0 + heavy viscous drag makes corpses sink slowly and heavily
+					float lavaBuoy = 0.68f;
+					p.vel.y += (-this.config.gravity() * lavaBuoy) * sub * h;
+					p.vel.x += (fluid.flowX() * 5.2f) * sub * h;
+					p.vel.y += (fluid.flowY() * 5.2f) * sub * h;
+					p.vel.z += (fluid.flowZ() * 5.2f) * sub * h;
+					float horizDamp = (float) Math.exp(-9.2f * sub * h);
+					float vertDamp = (float) Math.exp(-11.8f * sub * h);
+					float angFluidDamp = (float) Math.exp(-9.6f * sub * h);
+					p.vel.x *= horizDamp;
+					p.vel.y *= vertDamp;
+					p.vel.z *= horizDamp;
+					p.angVel.mul(angFluidDamp);
+				} else {
+					this.inWaterThisStep = true;
+					float buoy = this.waterBuoyancyScale;
+					// Archimedian buoyancy: equilibrium sits cleanly at ~54% submerged right at the waterline
+					p.vel.y += (-this.config.gravity() * buoy) * sub * h;
 
-				// Surface wave bobbing and gentle rolling motion for buoyant bodies in water
-				if (!lava && this.waterBuoyancyScale > 1.05f && sub > 0.10f && sub < 0.96f) {
-					float wave = (float) Math.sin(this.ageSeconds * 2.8f + p.index * 1.35f);
-					p.vel.y += wave * 1.75f * h;
-					p.angVel.x += (float) Math.cos(this.ageSeconds * 2.1f + p.index) * 0.30f * h;
-					p.angVel.z += (float) Math.sin(this.ageSeconds * 1.7f + p.index * 0.9f) * 0.30f * h;
+					// Surface wave bobbing and gentle rolling motion for buoyant bodies in water
+					if (this.waterBuoyancyScale > 1.05f && sub > 0.10f && sub < 0.96f) {
+						float wave = (float) Math.sin(this.ageSeconds * 2.8f + p.index * 1.35f);
+						p.vel.y += wave * 1.75f * h;
+						p.angVel.x += (float) Math.cos(this.ageSeconds * 2.1f + p.index) * 0.30f * h;
+						p.angVel.z += (float) Math.sin(this.ageSeconds * 1.7f + p.index * 0.9f) * 0.30f * h;
+					}
+
+					// Water current advection & vertical damping (prevents surface bouncing while letting currents carry bodies)
+					p.vel.x += (fluid.flowX() * 14.0f) * sub * h;
+					p.vel.y += (fluid.flowY() * 14.0f) * sub * h;
+					p.vel.z += (fluid.flowZ() * 14.0f) * sub * h;
+					float horizDamp = (float) Math.exp(-2.8f * sub * h);
+					float vertDamp = (float) Math.exp(-5.4f * sub * h);
+					float angFluidDamp = (float) Math.exp(-4.6f * sub * h);
+					p.vel.x *= horizDamp;
+					p.vel.y *= vertDamp;
+					p.vel.z *= horizDamp;
+					p.angVel.mul(angFluidDamp);
 				}
-
-				// Water current advection & vertical damping (prevents surface bouncing while letting currents carry bodies)
-				p.vel.x += (fluid.flowX() * 14.0f) * sub * h;
-				p.vel.y += (fluid.flowY() * 14.0f) * sub * h;
-				p.vel.z += (fluid.flowZ() * 14.0f) * sub * h;
-				float horizDamp = (float) Math.exp(-(lava ? 8.0f : 2.8f) * sub * h);
-				float vertDamp = (float) Math.exp(-(lava ? 8.5f : 5.4f) * sub * h);
-				float angFluidDamp = (float) Math.exp(-(lava ? 8.5f : 4.6f) * sub * h);
-				p.vel.x *= horizDamp;
-				p.vel.y *= vertDamp;
-				p.vel.z *= horizDamp;
-				p.angVel.mul(angFluidDamp);
 			}
 
 			p.vel.mul(linDrag);
@@ -1032,12 +1586,41 @@ public final class RagdollSimulation {
 			}
 		}
 
-		// 2. GTA IV active ragdoll balancing/stagger & HL2 wall-pin flight carry (before pose prediction)
+		// Water immediately extinguishes burning corpses with a steam event
+		if (this.inWaterThisStep && !this.inLavaThisStep && this.fireSeconds > 0.0f) {
+			this.fireSeconds = 0.0f;
+			this.waterExtinguishedEvent = true;
+		}
+
+		// 2. GTA IV active ragdoll balancing/stagger, HL2 wall-pin flight, spider curl, skeleton collapse grace & heavy grab
+		if (this.collapseCollisionGraceSeconds > 0.0f) {
+			this.collapseCollisionGraceSeconds -= h;
+			if (this.collapseCollisionGraceSeconds <= 0.0f) {
+				this.collapseCollisionGraceSeconds = 0.0f;
+				this.connectedPairs.clear();
+			}
+		}
 		if (this.activeStagger != null) {
 			updateActiveStagger(h);
 		}
 		if (this.wallPin != null) {
 			updateWallPinFlight(h);
+		}
+		if (this.spiderCurl != null) {
+			updateSpiderDeathCurl(h);
+		}
+		if (this.pigTip != null) {
+			updatePigTipAssist(h);
+		}
+		if (this.grabConstraint != null) {
+			updateGrabForces(h);
+		}
+		if (this.boneImpactCooldowns.length > 0) {
+			for (int i = 0; i < this.boneImpactCooldowns.length; i++) {
+				if (this.boneImpactCooldowns[i] > 0.0f) {
+					this.boneImpactCooldowns[i] = Math.max(0.0f, this.boneImpactCooldowns[i] - h);
+				}
+			}
 		}
 
 		// 3. Snapshot predicted vertical velocities & advance predicted poses
@@ -1252,6 +1835,197 @@ public final class RagdollSimulation {
 		return false;
 	}
 
+	private void updateSpiderDeathCurl(float h) {
+		SpiderCurlState curl = this.spiderCurl;
+		if (curl == null) {
+			return;
+		}
+		curl.elapsed += h;
+		if (this.inWaterThisStep || this.grabConstraint != null) {
+			return;
+		}
+
+		Vector3f bodyUpWorld = curl.body.rot.transform(curl.bodyUpLocal, new Vector3f()).normalize();
+
+		// Coherent weighted flip-over assist so spider rolls belly-up onto its back (legs facing sky);
+		// inward leg curling itself is maintained smoothly by XPBD elastic flexor tendons in solveSubstepLocalConstraints.
+		if (curl.allowFlipAssist && curl.elapsed < 0.90f && bodyUpWorld.y > -0.65f) {
+			float fade = 1.0f - (curl.elapsed / 0.90f);
+			Vector3f fwdWorld = curl.body.rot.transform(curl.forwardLocal, new Vector3f()).normalize();
+			Vector3f rollAxis = new Vector3f(fwdWorld).mul(curl.rollSign);
+			Vector3f sideAxis = new Vector3f(rollAxis.z, 0.0f, -rollAxis.x);
+			float sideLenSq = sideAxis.lengthSquared();
+			if (sideLenSq > 1e-4f) {
+				sideAxis.mul(1.0f / (float) Math.sqrt(sideLenSq));
+			} else {
+				sideAxis.set(1.0f, 0.0f, 0.0f);
+			}
+			float curRoll = curl.body.angVel.dot(rollAxis);
+			float targetRoll = 7.2f * fade + 2.2f;
+			float deltaRoll = Math.max(-2.6f, Math.min(2.6f, (targetRoll - curRoll) * 16.0f * h));
+			Vector3f pivot = new Vector3f(curl.body.pos).fma(-0.18f, sideAxis);
+			Vector3f r = new Vector3f();
+			Vector3f tang = new Vector3f();
+			for (int i = 0; i < this.parts.size(); i++) {
+				RigidBodyPart p = this.parts.get(i);
+				p.angVel.fma(deltaRoll, rollAxis);
+				r.set(p.pos).sub(pivot);
+				tang.set(rollAxis).mul(deltaRoll).cross(r);
+				p.vel.add(tang);
+			}
+			if (bodyUpWorld.y > -0.10f && curl.body.vel.y < 1.2f) {
+				float liftStep = 10.5f * fade * h;
+				for (int i = 0; i < this.parts.size(); i++) {
+					this.parts.get(i).vel.y += liftStep;
+				}
+			}
+		}
+		if (curl.elapsed >= 0.95f) {
+			curl.curlFinished = true;
+		}
+	}
+
+	private void updatePigTipAssist(float h) {
+		PigTipState tip = this.pigTip;
+		if (tip == null) {
+			return;
+		}
+		tip.elapsed += h;
+		if (tip.elapsed >= 0.48f || this.inWaterThisStep || this.grabConstraint != null) {
+			this.pigTip = null;
+			return;
+		}
+		Vector3f bodyUpWorld = tip.body.rot.transform(tip.bodyUpLocal, new Vector3f()).normalize();
+		// Stop assisting as soon as the pig has tipped past ~72 deg and is committed to landing on its flank
+		if (bodyUpWorld.y < 0.30f) {
+			this.pigTip = null;
+			return;
+		}
+		float fade = 1.0f - (tip.elapsed / 0.48f);
+		Vector3f fwdWorld = tip.body.rot.transform(tip.spineFwdLocal, new Vector3f());
+		fwdWorld.y = 0.0f;
+		if (fwdWorld.lengthSquared() < 1e-4f) {
+			return;
+		}
+		fwdWorld.normalize();
+		Vector3f rollAxis = new Vector3f(fwdWorld).mul(tip.rollSign);
+		Vector3f sideAxis = new Vector3f(rollAxis.z, 0.0f, -rollAxis.x);
+
+		float curRoll = tip.body.angVel.dot(rollAxis);
+		float targetRoll = 5.4f * fade + 1.8f;
+		float deltaRoll = Math.max(-1.8f, Math.min(1.8f, (targetRoll - curRoll) * 14.0f * h));
+		Matrix3f mat = new Matrix3f();
+		float minY = tip.body.pos.y;
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			minY = Math.min(minY, p.pos.y - computeWorldHalfY(p, mat));
+		}
+		Vector3f pivot = new Vector3f(tip.body.pos.x, minY, tip.body.pos.z).fma(-0.20f, sideAxis);
+		Vector3f r = new Vector3f();
+		Vector3f tang = new Vector3f();
+		for (int i = 0; i < this.parts.size(); i++) {
+			RigidBodyPart p = this.parts.get(i);
+			p.angVel.fma(deltaRoll, rollAxis);
+			r.set(p.pos).sub(pivot);
+			tang.set(rollAxis).mul(deltaRoll).cross(r);
+			p.vel.add(tang);
+		}
+	}
+
+	private void updateGrabForces(float h) {
+		GrabConstraint g = this.grabConstraint;
+		if (g == null) {
+			return;
+		}
+		g.part.rot.transform(g.grabLocal, g.rWorld);
+		g.pWorld.set(g.part.pos).add(g.rWorld);
+		g.err.set(g.targetWorld).sub(g.pWorld);
+
+		// Pulling firmly on a wall-pinned corpse rips it free from the arrow
+		if (this.wallPin != null && this.wallPin.locked) {
+			if (g.err.lengthSquared() > 0.45f * 0.45f) {
+				g.pullWallPinElapsed += h;
+				if (g.pullWallPinElapsed >= 0.22f) {
+					unpinFromWall();
+					g.pullWallPinElapsed = 0.0f;
+				}
+			} else {
+				g.pullWallPinElapsed = Math.max(0.0f, g.pullWallPinElapsed - h * 0.5f);
+			}
+		}
+
+		g.vPoint.set(g.part.angVel).cross(g.rWorld).add(g.part.vel);
+
+		float effMass = g.getEffectiveDraggedMass();
+		float gravityMag = Math.abs(this.config.gravity());
+		float bodyWeight = effMass * gravityMag;
+
+		// Force ceilings: light bones/small mobs (<45kg) lift cleanly; humanoids/armored knights stay
+		// grounded & heavy (vertical lift < body weight); Iron Golems (~700kg) barely budge.
+		float maxHorizForce = 2850.0f * g.strengthScale;
+		float maxUpForce = 1750.0f * g.strengthScale;
+		float maxDownForce = 1400.0f * g.strengthScale;
+		if (effMass > 45.0f) {
+			maxUpForce = Math.min(maxUpForce, bodyWeight * 0.78f);
+		}
+
+		// Heavy sluggish response: light bones feel crisp, heavy bodies lag with authentic dead-weight feel
+		float inertiaScale = Math.max(0.24f, Math.min(1.0f, 85.0f / (effMass + 20.0f)));
+		float kp = 44.0f * effMass * inertiaScale * g.strengthScale;
+		float kd = 9.5f * effMass * Math.max(0.45f, (float) Math.sqrt(inertiaScale));
+		// Gravity feed-forward (strictly subject to maxUpForce!) lets light items hover at target height
+		// while heavy corpses naturally sag below target because maxUpForce < bodyWeight.
+		float gravityFeedForward = Math.min(bodyWeight, maxUpForce * 0.92f);
+
+		g.force.set(
+			kp * g.err.x - kd * g.vPoint.x,
+			gravityFeedForward + kp * g.err.y - kd * g.vPoint.y,
+			kp * g.err.z - kd * g.vPoint.z
+		);
+
+		if (g.force.y > maxUpForce) {
+			g.force.y = maxUpForce;
+		} else if (g.force.y < -maxDownForce) {
+			g.force.y = -maxDownForce;
+		}
+		float horizSq = g.force.x * g.force.x + g.force.z * g.force.z;
+		if (horizSq > maxHorizForce * maxHorizForce) {
+			float s = maxHorizForce / (float) Math.sqrt(horizSq);
+			g.force.x *= s;
+			g.force.z *= s;
+		}
+
+		// Split horizontal drag load across grabbed limb + connected torso so joints stay tight & natural
+		boolean shareWithTorso = !this.joints.isEmpty() && this.rootPart != null && this.rootPart != g.part;
+		float limbShareHoriz = shareWithTorso ? 0.58f : 1.0f;
+		float torsoShareHoriz = shareWithTorso ? 0.42f : 0.0f;
+
+		Vector3f limbImp = new Vector3f(
+			g.force.x * limbShareHoriz * h,
+			g.force.y * h,
+			g.force.z * limbShareHoriz * h
+		);
+		// Bound per-substep delta speed on grabbed limb so tiny extremities never snap wildly
+		float maxLimbDv = Math.max(0.45f, 180.0f * h);
+		float maxLimbImp = maxLimbDv * g.part.mass;
+		float limbImpSq = limbImp.lengthSquared();
+		if (limbImpSq > maxLimbImp * maxLimbImp) {
+			limbImp.mul(maxLimbImp / (float) Math.sqrt(limbImpSq));
+		}
+		Vector3f dampedLever = new Vector3f(g.rWorld).mul(0.45f);
+		g.part.computeWorldInvInertia(g.invI);
+		g.part.applyImpulseAtOffset(limbImp, dampedLever, g.invI);
+
+		if (shareWithTorso) {
+			Vector3f torsoImp = new Vector3f(
+				g.force.x * torsoShareHoriz * h,
+				Math.max(0.0f, g.force.y * 0.22f) * h,
+				g.force.z * torsoShareHoriz * h
+			);
+			this.rootPart.vel.fma(this.rootPart.invMass, torsoImp);
+		}
+	}
+
 	private void updateWallPinFlight(float h) {
 		WallPinConstraint pin = this.wallPin;
 		if (pin == null) {
@@ -1338,8 +2112,24 @@ public final class RagdollSimulation {
 	void solveSubstepLocalConstraints(float h) {
 		float muscleTone = getCurrentMuscleTone();
 		solveSelfCollisions(h);
+		boolean spiderLegCurlActive = this.spiderCurl != null && !this.inWaterThisStep;
+		float spiderCurlSmooth = 0.0f;
+		if (spiderLegCurlActive) {
+			// Delay curl slightly until spider clears the ground on flip so straight legs don't pogo off the floor
+			float startT = this.spiderCurl.allowFlipAssist ? 0.14f : 0.05f;
+			float ct = Math.max(0.0f, Math.min(1.0f, (this.spiderCurl.elapsed - startT) / 0.55f));
+			spiderCurlSmooth = ct * ct * (3.0f - 2.0f * ct);
+		}
 		for (int j = 0; j < this.joints.size(); j++) {
-			this.joints.get(j).solvePositionAndAngles(h, muscleTone, this.config.residualJointStiffness());
+			RagdollJoint joint = this.joints.get(j);
+			boolean isCurlingSpiderLeg = spiderLegCurlActive && joint.child.role == RigidBodyPart.PartRole.LEG;
+			float jointResStiff = isCurlingSpiderLeg
+				? (1.65f * spiderCurlSmooth)
+				: this.config.residualJointStiffness();
+			float jointTone = isCurlingSpiderLeg
+				? (0.95f * spiderCurlSmooth)
+				: muscleTone;
+			joint.solvePositionAndAngles(h, jointTone, jointResStiff);
 		}
 		if (this.wallPin != null && this.wallPin.locked) {
 			solveWallPinConstraint(h);
@@ -1400,6 +2190,23 @@ public final class RagdollSimulation {
 			this.joints.get(j).applyAngularDamping(h, muscleTone, this.config.jointAngularDamping());
 		}
 
+		// Heavy viscous damping while player drags a corpse so limbs swing heavily rather than flopping wildly
+		if (this.grabConstraint != null) {
+			float dragAngDamp = (float) Math.exp(-4.2f * h);
+			float dragLinDamp = (float) Math.exp(-1.4f * h);
+			this.grabConstraint.part.angVel.mul(dragAngDamp);
+			this.grabConstraint.part.vel.mul(dragLinDamp);
+			if (!this.joints.isEmpty()) {
+				float bodyAngDamp = (float) Math.exp(-1.8f * h);
+				for (int i = 0; i < this.parts.size(); i++) {
+					RigidBodyPart p = this.parts.get(i);
+					if (p != this.grabConstraint.part) {
+						p.angVel.mul(bodyAngDamp);
+					}
+				}
+			}
+		}
+
 		// Heavy wall-pin friction so pinned corpses dangle and settle naturally without propeller-spinning
 		if (this.wallPin != null && this.wallPin.locked) {
 			RigidBodyPart pp = this.wallPin.part;
@@ -1429,6 +2236,15 @@ public final class RagdollSimulation {
 			float imp = part.lastImpactSpeed;
 			if (imp > this.maxRecentImpactSpeed) {
 				this.maxRecentImpactSpeed = imp;
+			}
+			if (this.collapsedSkeleton && imp > 0.72f) {
+				if (this.boneImpactCooldowns.length < this.parts.size()) {
+					this.boneImpactCooldowns = new float[this.parts.size()];
+				}
+				if (this.boneImpactCooldowns[i] <= 0.0f && this.pendingBoneImpacts.size() < 16) {
+					this.boneImpactCooldowns[i] = 0.075f;
+					this.pendingBoneImpacts.add(new BoneImpactEvent(part.index, part.role, new Vector3f(part.pos), imp));
+				}
 			}
 			if (part == this.rootPart || part.role == RigidBodyPart.PartRole.CORE) {
 				if (imp > this.maxCoreImpactSpeed) {
@@ -1499,12 +2315,19 @@ public final class RagdollSimulation {
 			maxAngSq = Math.max(maxAngSq, p.angVel.lengthSquared());
 		}
 
-		if (this.activeStagger != null || (this.wallPin != null && !this.wallPin.locked)) {
+		if (this.activeStagger != null || this.grabConstraint != null
+			|| (this.wallPin != null && !this.wallPin.locked)
+			|| (this.spiderCurl != null && this.spiderCurl.elapsed < 1.55f && !this.inWaterThisStep)) {
 			this.sleepTimerSeconds = 0.0f;
 			return;
 		}
 		if (this.inWaterThisStep && this.waterBuoyancyScale > 1.05f) {
 			// Keep floating bodies gently bobbing & responsive to arriving currents instead of freezing
+			this.sleepTimerSeconds = 0.0f;
+			return;
+		}
+		if (this.inLavaThisStep && maxLinSq > 0.03f * 0.03f) {
+			// Keep corpses slowly sinking through thick molten lava until resting solidly on the bottom
 			this.sleepTimerSeconds = 0.0f;
 			return;
 		}

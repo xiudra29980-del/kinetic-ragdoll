@@ -99,7 +99,7 @@ def verify_target(spec: TargetSpec, mod_version: str, check_junit: bool = True) 
                 root = ET.parse(xf).getroot()
                 tests += int(root.attrib.get("tests", 0))
                 fails += int(root.attrib.get("failures", 0)) + int(root.attrib.get("errors", 0))
-        if tests < 25 or fails > 0:
+        if tests < 32 or fails > 0:
             issues.append(f"JUnit {tests - fails}/{tests}")
 
     # 2. Verify JAR metadata and absence of cross-loader / cross-version leakage

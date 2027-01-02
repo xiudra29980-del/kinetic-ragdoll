@@ -7,6 +7,7 @@ import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.entity.animal.golem.IronGolem;
+import net.minecraft.world.entity.animal.pig.Pig;
 import net.minecraft.world.entity.monster.illager.Pillager;
 import org.jspecify.annotations.Nullable;
 //?} else {
@@ -14,6 +15,7 @@ import org.jspecify.annotations.Nullable;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.animal.IronGolem;
+import net.minecraft.world.entity.animal.Pig;
 import net.minecraft.world.entity.monster.Pillager;
 import org.jetbrains.annotations.Nullable;*/
 //?}
@@ -65,6 +67,7 @@ public final class ModelRigExtractor {
 	public enum RigArchetype {
 		HUMANOID,
 		VILLAGER,
+		PIG,
 		QUADRUPED,
 		SPIDER,
 		CREEPER,
@@ -79,6 +82,7 @@ public final class ModelRigExtractor {
 
 	public record ExtractedRig(
 		RagdollSimulation simulation,
+		RigArchetype archetype,
 		Matrix4f renderBaseInv,
 		List<String> partOrder,
 		Map<String, ModelPart> modelPartsByName,
@@ -281,7 +285,7 @@ public final class ModelRigExtractor {
 		RenderType baseRenderType = rendererAcc.kineticRagdoll$invokeGetRenderType(state, bodyVisible, translucent, false);
 		int modelTint = ARGB.multiply(translucent ? 654311423 : -1, rendererAcc.kineticRagdoll$invokeGetModelTint(state));
 
-		return new ExtractedRig(sim, renderBaseInv, partOrder, modelPartsByName, partScaleByName, syncedSiblingOffsets, baseRenderType, modelTint);
+		return new ExtractedRig(sim, archetype, renderBaseInv, partOrder, modelPartsByName, partScaleByName, syncedSiblingOffsets, baseRenderType, modelTint);
 	}
 
 	public static <T extends LivingEntity, S extends LivingEntityRenderState, M extends EntityModel<? super S>> Matrix4f buildEntityToModelRootMatrix(
@@ -502,7 +506,7 @@ public final class ModelRigExtractor {
 			RenderType baseRenderType = rendererAcc.kineticRagdoll$invokeGetRenderType(entity, bodyVisible, translucent, false);
 			int modelTint = translucent ? 654311423 : -1;
 
-			return new ExtractedRig(sim, renderBaseInv, partOrder, modelPartsByName, partScaleByName, syncedSiblings, baseRenderType, modelTint);
+			return new ExtractedRig(sim, archetype, renderBaseInv, partOrder, modelPartsByName, partScaleByName, syncedSiblings, baseRenderType, modelTint);
 		} finally {
 			restorePartStates(allSharedParts, savedModelState);
 		}
@@ -1018,6 +1022,9 @@ public final class ModelRigExtractor {
 		if (entity instanceof IronGolem) {
 			return RigArchetype.IRON_GOLEM;
 		}
+		if (entity instanceof Pig) {
+			return RigArchetype.PIG;
+		}
 		if (nodes.containsKey("right_middle_front_leg") || nodes.containsKey("body1")) {
 			return RigArchetype.SPIDER;
 		}
@@ -1123,6 +1130,14 @@ public final class ModelRigExtractor {
 
 		switch (child.role) {
 			case HEAD -> {
+				if (archetype == RigArchetype.SPIDER) {
+					// Keep spider cephalothorax & head tightly aligned in roll/twist so the whole body flips cleanly together
+					return new RagdollJoint(
+						parent, child, anchorWorld, twistAxisWorld,
+						-0.52f, 0.52f, -0.38f, 0.38f, -0.22f, 0.22f,
+						1.25f, 1.05f
+					);
+				}
 				return new RagdollJoint(
 					parent, child, anchorWorld, twistAxisWorld,
 					-0.62f, 0.72f, -0.52f, 0.52f, -0.75f, 0.75f,
@@ -1151,8 +1166,16 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.SPIDER) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						-0.72f, 0.72f, -0.65f, 0.65f, -0.28f, 0.28f,
+						-1.35f, 1.35f, -1.25f, 1.25f, -0.45f, 0.45f,
 						0.78f, 1.15f
+					);
+				}
+				if (archetype == RigArchetype.PIG) {
+					// Pig has short stubby legs on a wide torso: allow deep lateral fold so dead pigs topple onto their flank
+					return new RagdollJoint(
+						parent, child, anchorWorld, twistAxisWorld,
+						-1.35f, 1.25f, -1.15f, 1.15f, -0.40f, 0.40f,
+						0.45f, 0.85f
 					);
 				}
 				if (archetype == RigArchetype.QUADRUPED || archetype == RigArchetype.CREEPER) {
@@ -1189,8 +1212,8 @@ public final class ModelRigExtractor {
 				if (archetype == RigArchetype.SPIDER && lower.equals("body1")) {
 					return new RagdollJoint(
 						parent, child, anchorWorld, twistAxisWorld,
-						-0.38f, 0.45f, -0.38f, 0.38f, -0.25f, 0.25f,
-						1.35f, 1.12f
+						-0.38f, 0.45f, -0.35f, 0.35f, -0.18f, 0.18f,
+						1.45f, 1.15f
 					);
 				}
 				if (lower.equals("arms")) {

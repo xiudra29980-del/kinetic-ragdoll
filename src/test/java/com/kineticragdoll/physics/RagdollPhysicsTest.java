@@ -1249,6 +1249,479 @@ class RagdollPhysicsTest {
 		assertTrue(body.pos.y < 0.50f, "Released corpse must fall cleanly onto the floor; bodyY=" + body.pos.y);
 	}
 
+	@Test
+	void spiderDeathCurlFlipsBellyUpAndCurlsAllLegsInward() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = new RagdollSimulation(cfg);
+
+		RigidBodyPart body0 = new RigidBodyPart(
+			0, "body0", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 0.48f, 0.0f), new Quaternionf(),
+			new Vector3f(0.22f, 0.18f, 0.22f), new Vector3f(), 22.0f
+		);
+		RigidBodyPart head = new RigidBodyPart(
+			1, "head", RigidBodyPart.PartRole.HEAD,
+			new Vector3f(0.0f, 0.48f, 0.42f), new Quaternionf(),
+			new Vector3f(0.24f, 0.22f, 0.24f), new Vector3f(0.0f, 0.0f, -0.20f), 14.0f
+		);
+		RigidBodyPart body1 = new RigidBodyPart(
+			2, "body1", RigidBodyPart.PartRole.APPENDAGE,
+			new Vector3f(0.0f, 0.50f, -0.48f), new Quaternionf(),
+			new Vector3f(0.32f, 0.24f, 0.36f), new Vector3f(0.0f, 0.0f, 0.32f), 18.0f
+		);
+		sim.addPart(body0, true);
+		sim.addPart(head, false);
+		sim.addPart(body1, false);
+		sim.addJoint(new RagdollJoint(body0, head, new Vector3f(0.0f, 0.48f, 0.22f), new Vector3f(0.0f, 0.0f, 1.0f),
+			-0.55f, 0.55f, -0.50f, 0.50f, -0.45f, 0.45f, 0.90f, 0.90f));
+		sim.addJoint(new RagdollJoint(body0, body1, new Vector3f(0.0f, 0.50f, -0.16f), new Vector3f(0.0f, 0.0f, -1.0f),
+			-0.38f, 0.45f, -0.38f, 0.38f, -0.25f, 0.25f, 1.35f, 1.12f));
+
+		float[] zOffsets = {-0.14f, -0.04f, 0.06f, 0.16f};
+		String[] legNames = {"hind", "middle_hind", "middle_front", "front"};
+		int idx = 3;
+		for (int side = -1; side <= 1; side += 2) {
+			for (int k = 0; k < 4; k++) {
+				Vector3f hip = new Vector3f(side * 0.22f, 0.45f, zOffsets[k]);
+				// Splayed outward and slightly downward in standing stance
+				Vector3f legDir = new Vector3f(side * 0.85f, -0.52f, (k - 1.5f) * 0.14f).normalize();
+				float legLen = 0.72f;
+				Vector3f com = new Vector3f(hip).fma(legLen * 0.5f, legDir);
+				Quaternionf rot = new Quaternionf().rotationTo(new Vector3f(0.0f, -1.0f, 0.0f), legDir);
+				Vector3f pivotLocal = rot.transformInverse(new Vector3f(hip).sub(com));
+				RigidBodyPart leg = new RigidBodyPart(
+					idx++, (side < 0 ? "right_" : "left_") + legNames[k] + "_leg",
+					RigidBodyPart.PartRole.LEG, com, rot,
+					new Vector3f(0.06f, legLen * 0.5f, 0.06f), pivotLocal, 4.0f
+				);
+				sim.addPart(leg, false);
+				sim.addJoint(new RagdollJoint(
+					body0, leg, hip, legDir,
+					-1.35f, 1.35f, -1.25f, 1.25f, -0.45f, 0.45f, 0.78f, 1.15f
+				));
+			}
+		}
+		List<RigidBodyPart> parts = sim.getParts();
+		for (int i = 0; i < parts.size(); i++) {
+			for (int j = i + 1; j < parts.size(); j++) {
+				if (parts.get(i).role == RigidBodyPart.PartRole.LEG && parts.get(j).role == RigidBodyPart.PartRole.LEG) {
+					sim.ignoreSelfCollision(parts.get(i).index, parts.get(j).index);
+				}
+			}
+		}
+		sim.finalizeRestPose();
+
+		float initialBellyDot = averageSpiderLegBellyAlignment(sim, new Vector3f(0.0f, -1.0f, 0.0f));
+		assertTrue(sim.activateSpiderDeathCurl(new Vector3f(1.0f, 0.1f, 0.2f), false, 42L));
+
+		WorldCollider floor = flatFloor(0.6f);
+		for (int f = 0; f < 160; f++) {
+			sim.step(1.0f / 60.0f, floor);
+		}
+
+		Vector3f bodyUpWorld = body0.rot.transform(new Vector3f(0.0f, 1.0f, 0.0f)).normalize();
+		Vector3f bellyWorld = new Vector3f(bodyUpWorld).negate();
+		float finalBellyDot = averageSpiderLegBellyAlignment(sim, bellyWorld);
+
+		// Also measure lateral tip spread perpendicular to spider's spine & belly so straight legs stay an open
+		// fanned V-cradle instead of collapsing past 90 deg into a weird vertical chimney!
+		Vector3f spineW = new Vector3f(head.pos).sub(body0.pos);
+		spineW.fma(-spineW.dot(bellyWorld), bellyWorld).normalize();
+		Vector3f latW = new Vector3f(bellyWorld).cross(spineW).normalize();
+		float tipSpreadSum = 0.0f;
+		int legN = 0;
+		for (RigidBodyPart p : sim.getParts()) {
+			if (p.role == RigidBodyPart.PartRole.LEG) {
+				Vector3f pivot = p.getPivotWorldPos(new Vector3f());
+				Vector3f tip = new Vector3f(p.pos).mul(2.0f).sub(pivot);
+				tipSpreadSum += Math.abs(tip.sub(body0.pos).dot(latW));
+				legN++;
+			}
+		}
+		float avgLateralTipSpread = tipSpreadSum / Math.max(1, legN);
+
+		assertTrue(bodyUpWorld.y < -0.40f, "Dead spider should flip belly-up onto its back; bodyUp.y=" + bodyUpWorld.y);
+		assertTrue(finalBellyDot > initialBellyDot + 0.16f,
+			"Spider legs should curl clearly upward toward belly (initial=" + initialBellyDot + ", final=" + finalBellyDot + ")");
+		assertTrue(finalBellyDot < 0.94f && avgLateralTipSpread > 0.30f,
+			"Straight spider legs must stay an open fanned V-cradle rather than a vertical chimney (finalBellyDot="
+				+ finalBellyDot + ", avgLateralTipSpread=" + avgLateralTipSpread + ")");
+		assertTrue(Float.isFinite(body0.pos.y) && body0.pos.y >= 0.05f && body0.pos.y < 0.75f,
+			"Curled spider must rest stably on the floor; y=" + body0.pos.y);
+	}
+
+	private static float averageSpiderLegBellyAlignment(RagdollSimulation sim, Vector3f bellyWorld) {
+		float sum = 0.0f;
+		int count = 0;
+		for (RigidBodyPart p : sim.getParts()) {
+			if (p.role == RigidBodyPart.PartRole.LEG) {
+				Vector3f dir = new Vector3f(p.pos).sub(p.getPivotWorldPos(new Vector3f())).normalize();
+				sum += dir.dot(bellyWorld);
+				count++;
+			}
+		}
+		return count > 0 ? sum / count : 0.0f;
+	}
+
+	@Test
+	void trueSkeletonCollapseSeversJointsScattersBonesAndWakesOnPartialMining() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = buildHumanoid(cfg, 0.0f);
+		sim.finalizeRestPose();
+
+		assertTrue(sim.collapseSkeletonJoints(new Vector3f(0.8f, 0.1f, 0.6f), 2027L));
+		assertTrue(sim.isCollapsedSkeleton());
+		assertTrue(sim.getJoints().isEmpty(), "Collapsed skeleton must sever all articulated joints");
+
+		Vector3f[] visualPivots = JointSeamResolver.computeVisualPivots(sim);
+		for (int i = 0; i < sim.getParts().size(); i++) {
+			Vector3f physPivot = sim.getParts().get(i).getPivotWorldPos(new Vector3f());
+			assertEquals(0.0f, visualPivots[i].distance(physPivot), 1e-4f,
+				"Collapsed skeleton visual pivots must track each bone's independent physical pivot");
+		}
+
+		java.util.concurrent.atomic.AtomicBoolean floorIntact = new java.util.concurrent.atomic.AtomicBoolean(true);
+		WorldCollider floor = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (floorIntact.get() && minY < 0.0 && maxY > -1.0) {
+				out.add(new WorldCollider.ColliderBox(-20.0, -1.0, -20.0, 20.0, 0.0, 20.0, 0.6f));
+			}
+		};
+
+		List<RagdollSimulation.BoneImpactEvent> allBoneEvents = new java.util.ArrayList<>();
+		java.util.Set<Integer> noisyBones = new java.util.HashSet<>();
+		for (int f = 0; f < 220; f++) {
+			sim.step(1.0f / 60.0f, floor);
+			List<RagdollSimulation.BoneImpactEvent> frameEv = new java.util.ArrayList<>();
+			sim.drainBoneImpactEvents(frameEv);
+			for (RagdollSimulation.BoneImpactEvent ev : frameEv) {
+				allBoneEvents.add(ev);
+				noisyBones.add(ev.partIndex());
+			}
+		}
+
+		assertTrue(allBoneEvents.size() >= 4 && noisyBones.size() >= 3,
+			"Collapsed skeleton bones should emit cascading multi-bone landing clatter events (events="
+				+ allBoneEvents.size() + ", uniqueBones=" + noisyBones.size() + ")");
+
+		RigidBodyPart torso = sim.getParts().get(0);
+		float maxSpread = 0.0f;
+		for (RigidBodyPart p : sim.getParts()) {
+			assertTrue(Float.isFinite(p.pos.x) && Float.isFinite(p.pos.y) && Float.isFinite(p.pos.z));
+			assertTrue(p.pos.y >= -0.02f && p.pos.y < 0.65f, "Bone " + p.name + " should settle on ground; y=" + p.pos.y);
+			maxSpread = Math.max(maxSpread, p.pos.distance(torso.pos));
+		}
+		assertTrue(maxSpread > 0.35f && maxSpread < 6.5f,
+			"Collapsed skeleton bones should scatter naturally without exploding; maxSpread=" + maxSpread);
+		assertEquals(sim.getParts().get(1).mass, sim.computeConnectedComponentMass(sim.getParts().get(1)), 1e-4f,
+			"Grabbing a detached skull must only carry the skull's own light mass");
+
+		// Strict single-bone melee isolation: hitting ONLY the skull must impart zero impulse to all other bones
+		for (RigidBodyPart p : sim.getParts()) {
+			p.vel.zero();
+			p.angVel.zero();
+		}
+		RigidBodyPart skull = sim.getParts().get(1);
+		sim.applyImpulseToPart(skull, new Vector3f(skull.pos), new Vector3f(0.0f, 1.5f, 5.0f).mul(skull.mass), 8.5f);
+		assertTrue(skull.vel.length() > 3.5f, "Struck bone must launch cleanly; v=" + skull.vel.length());
+		for (RigidBodyPart p : sim.getParts()) {
+			if (p != skull) {
+				assertEquals(0.0f, p.vel.length(), 1e-6f,
+					"Hitting a single bone must NOT telekinetically move sibling bone " + p.name);
+			}
+		}
+
+		floorIntact.set(false);
+		sim.step(1.0f / 60.0f, floor);
+		assertFalse(sim.isSleeping(), "Removing floor beneath collapsed bones must wake them immediately");
+	}
+
+	@Test
+	void heavyCorpseGrabDragsHumanoidWithWeightCannotLevitateGolemAndLiftsDetachedSkull() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		WorldCollider floor = flatFloor(0.6f);
+
+		// 1. Intact humanoid (~105kg): dragging by hand pulls body across ground while keeping torso heavy & grounded
+		RagdollSimulation human = buildHumanoid(cfg, 0.0f);
+		human.finalizeRestPose();
+		for (int f = 0; f < 100; f++) {
+			human.step(1.0f / 60.0f, floor);
+		}
+		RigidBodyPart torso = human.getParts().get(0);
+		RigidBodyPart leftArm = human.getParts().get(2);
+		float startZ = torso.pos.z;
+		assertTrue(human.startGrab(leftArm, new Vector3f(leftArm.pos), 1.0f, 1.0f));
+		for (int f = 0; f < 120; f++) {
+			human.updateGrabTarget(new Vector3f(0.0f, 1.65f, startZ + 2.4f), 1.0f);
+			human.step(1.0f / 60.0f, floor);
+		}
+		assertFalse(human.isSleeping(), "Dragged corpse must never fall asleep mid-drag");
+		assertTrue(torso.pos.z > startZ + 0.55f, "Humanoid corpse should drag smoothly across the floor; dz=" + (torso.pos.z - startZ));
+		assertTrue(torso.pos.y < 1.25f, "Heavy humanoid torso must stay grounded/heavy instead of levitating high; y=" + torso.pos.y);
+
+		// 2. Massive Iron Golem (~700kg): cannot be lifted into the air
+		RagdollSimulation golem = new RagdollSimulation(cfg);
+		RigidBodyPart gBody = new RigidBodyPart(
+			0, "body", RigidBodyPart.PartRole.CORE,
+			new Vector3f(0.0f, 0.50f, 0.0f), new Quaternionf(),
+			new Vector3f(0.55f, 0.50f, 0.35f), new Vector3f(), 700.0f
+		);
+		golem.addPart(gBody, true);
+		golem.finalizeRestPose();
+		assertTrue(golem.startGrab(gBody, new Vector3f(gBody.pos), 1.25f, 1.0f));
+		for (int f = 0; f < 90; f++) {
+			golem.updateGrabTarget(new Vector3f(0.0f, 2.8f, 2.0f), 1.0f);
+			golem.step(1.0f / 60.0f, floor);
+		}
+		assertTrue(gBody.pos.y < 0.70f, "700kg Iron Golem must resist lifting off the ground; y=" + gBody.pos.y);
+
+		// 3. Detached skeleton skull (~18kg): light enough to lift cleanly into the air and heave forward
+		RagdollSimulation skel = buildHumanoid(cfg, 0.0f);
+		skel.finalizeRestPose();
+		skel.collapseSkeletonJoints(new Vector3f(0.0f, 0.0f, 1.0f), 99L);
+		for (int f = 0; f < 90; f++) {
+			skel.step(1.0f / 60.0f, floor);
+		}
+		RigidBodyPart skull = skel.getParts().get(1);
+		float skullRestY = skull.pos.y;
+		assertTrue(skel.startGrab(skull, new Vector3f(skull.pos), 1.0f, 1.0f));
+		for (int f = 0; f < 75; f++) {
+			skel.updateGrabTarget(new Vector3f(skull.pos.x, 1.65f, skull.pos.z + 0.5f), 1.0f);
+			skel.step(1.0f / 60.0f, floor);
+		}
+		assertTrue(skull.pos.y > skullRestY + 0.65f,
+			"Light detached skull should lift cleanly off the ground (rest=" + skullRestY + ", lifted=" + skull.pos.y + ")");
+		assertTrue(skel.heaveAndReleaseGrab(new Vector3f(0.0f, 0.1f, 1.0f), 1.0f));
+		assertFalse(skel.isGrabbed());
+		assertTrue(skull.vel.z > 3.0f, "Heaving light skull should throw it forward; vz=" + skull.vel.z);
+	}
+
+	@Test
+	void pigSideCollapseTopplesVanillaPigOntoFlankInsteadOfStandingDead() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		WorldCollider floor = flatFloor(0.6f);
+
+		Vector3f[] attackDirs = {
+			new Vector3f(0.0f, -0.14f, -0.99f).normalize(), // frontal downward sword strike
+			new Vector3f(0.0f, 0.0f, 1.0f),                 // rear strike
+			new Vector3f(1.0f, -0.08f, 0.1f).normalize(),   // side strike
+			new Vector3f(0.0f, 0.0f, 0.0f)                  // zero knockback (poison/slump)
+		};
+
+		for (int c = 0; c < attackDirs.length; c++) {
+			RagdollSimulation pig = new RagdollSimulation(cfg);
+			// Exact vanilla Minecraft PigModel geometry: body is 10x16x8 rotated 90 deg around X,
+			// supported by 4 short stubby 4x6x4 legs (wide low center of gravity).
+			Quaternionf bodySpawnRot = new Quaternionf().rotateX((float) (Math.PI * 0.5));
+			RigidBodyPart body = new RigidBodyPart(
+				0, "body", RigidBodyPart.PartRole.CORE,
+				new Vector3f(0.0f, 0.625f, 0.0f), bodySpawnRot,
+				new Vector3f(0.3125f, 0.50f, 0.25f), new Vector3f(), 38.0f
+			);
+			RigidBodyPart head = new RigidBodyPart(
+				1, "head", RigidBodyPart.PartRole.HEAD,
+				new Vector3f(0.0f, 0.68f, 0.62f), new Quaternionf(),
+				new Vector3f(0.25f, 0.25f, 0.25f), new Vector3f(0.0f, 0.0f, -0.22f), 14.0f
+			);
+			pig.addPart(body, true);
+			pig.addPart(head, false);
+			pig.addJoint(new RagdollJoint(body, head, new Vector3f(0.0f, 0.68f, 0.42f), new Vector3f(0.0f, 0.0f, 1.0f),
+				-0.62f, 0.72f, -0.52f, 0.52f, -0.75f, 0.75f, 0.90f, 0.90f));
+
+			float[][] legHips = {
+				{-0.1875f, 0.375f, 0.4375f}, {0.1875f, 0.375f, 0.4375f},
+				{-0.1875f, 0.375f, -0.4375f}, {0.1875f, 0.375f, -0.4375f}
+			};
+			String[] names = {"right_front_leg", "left_front_leg", "right_hind_leg", "left_hind_leg"};
+			for (int i = 0; i < 4; i++) {
+				Vector3f hip = new Vector3f(legHips[i][0], legHips[i][1], legHips[i][2]);
+				RigidBodyPart leg = new RigidBodyPart(
+					2 + i, names[i], RigidBodyPart.PartRole.LEG,
+					new Vector3f(hip.x, 0.1875f, hip.z), new Quaternionf(),
+					new Vector3f(0.125f, 0.1875f, 0.125f), new Vector3f(0.0f, 0.1875f, 0.0f), 6.5f
+				);
+				pig.addPart(leg, false);
+				pig.addJoint(new RagdollJoint(body, leg, hip, new Vector3f(0.0f, -1.0f, 0.0f),
+					-1.35f, 1.25f, -1.15f, 1.15f, -0.40f, 0.40f, 0.45f, 0.85f));
+			}
+			pig.finalizeRestPose();
+
+			// Record pig's true dorsal up vector in rotated body local space (since PigModel body has xRot = PI/2)
+			Vector3f pigUpLocal = body.rot.transformInverse(new Vector3f(0.0f, 1.0f, 0.0f), new Vector3f()).normalize();
+
+			Vector3f dir = attackDirs[c];
+			pig.configureEuphoriaReflex(dir, 0.65f, false, 170L + c);
+			if (dir.lengthSquared() > 1e-4f) {
+				pig.applyImpulseAtPoint(new Vector3f(0.0f, 0.72f, 0.40f), new Vector3f(dir).mul(2.8f * pig.getTotalMass()), 0.55f);
+			}
+			pig.applyPigSideCollapse(dir, 170L + c);
+
+			for (int f = 0; f < 180; f++) {
+				pig.step(1.0f / 60.0f, floor);
+			}
+
+			Vector3f pigUpWorld = body.rot.transform(pigUpLocal, new Vector3f()).normalize();
+			assertTrue(Math.abs(pigUpWorld.y) < 0.45f,
+				"Vanilla Pig case " + c + " must topple onto its flank instead of standing on 4 legs; pigUp.y=" + pigUpWorld.y);
+			assertTrue(body.pos.y < 0.52f, "Toppled pig torso case " + c + " should rest on ground; body.y=" + body.pos.y);
+		}
+	}
+
+	@Test
+	void pullingWallPinnedCorpseRipsItFreeCleanly() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = buildHumanoid(cfg, 0.0f);
+		RigidBodyPart body = sim.getParts().get(0);
+		sim.finalizeRestPose();
+
+		WorldCollider.ColliderBox wallBox = new WorldCollider.ColliderBox(-1.0, 0.0, 1.2, 1.0, 3.0, 2.2, 0.6f);
+		WorldCollider roomWithWall = (minX, minY, minZ, maxX, maxY, maxZ, out) -> {
+			if (minY < 0.0 && maxY > -1.0) {
+				out.add(new WorldCollider.ColliderBox(-20.0, -1.0, -20.0, 20.0, 0.0, 20.0, 0.6f));
+			}
+			if (maxZ > 1.2 && minZ < 2.2 && maxX > -1.0 && minX < 1.0 && maxY > 0.0 && minY < 3.0) {
+				out.add(wallBox);
+			}
+		};
+
+		Vector3f wallSurface = new Vector3f(0.0f, 1.48f, 1.20f);
+		Vector3f wallNormal = new Vector3f(0.0f, 0.0f, -1.0f);
+		Vector3f worldPinPos = new Vector3f(wallSurface).fma(0.12f, wallNormal);
+		assertTrue(sim.armWallPin(body, new Vector3f(body.pos), worldPinPos, wallSurface, wallNormal, new Vector3f(0.0f, 0.0f, 1.0f), wallBox));
+		for (int f = 0; f < 90; f++) {
+			sim.step(1.0f / 60.0f, roomWithWall);
+		}
+		assertTrue(sim.isWallPinLocked());
+
+		assertTrue(sim.startGrab(body, new Vector3f(body.pos), 1.0f, 1.0f));
+		for (int f = 0; f < 45; f++) {
+			sim.updateGrabTarget(new Vector3f(0.0f, 1.2f, -1.0f), 1.0f);
+			sim.step(1.0f / 60.0f, roomWithWall);
+		}
+		assertFalse(sim.isPinnedToWall(), "Pulling firmly on a wall-pinned corpse with grab key should rip it free from the wall");
+	}
+
+	@Test
+	void lavaEntryTriggersSparksIgnitesCorpseSinksSlowlyAndExtinguishesInWater() {
+		PhysicsConfig cfg = PhysicsConfig.fromPreset(PhysicsConfig.Preset.GTA4_SOURCE);
+		RagdollSimulation sim = buildHumanoid(cfg, 2.6f);
+		sim.finalizeRestPose();
+
+		// Lava pool from y = -1.0 to y = 2.0 above an obsidian floor at y = -1.0
+		WorldCollider lavaPool = new WorldCollider() {
+			@Override
+			public void collectBlockColliders(double minX, double minY, double minZ, double maxX, double maxY, double maxZ, List<ColliderBox> out) {
+				if (minY < -1.0 && maxY > -2.0) {
+					out.add(new ColliderBox(-20.0, -2.0, -20.0, 20.0, -1.0, 20.0, 0.6f));
+				}
+			}
+
+			@Override
+			public FluidSample sampleFluid(double x, double y, double z, float halfHeight) {
+				double top = 2.0;
+				double bot = y - halfHeight;
+				if (bot >= top) {
+					return FluidSample.DRY;
+				}
+				float sub = (float) Math.max(0.0, Math.min(1.0, (top - bot) / Math.max(2.0f * halfHeight, 0.2f)));
+				return new FluidSample(sub, 0.0f, 0.0f, 0.0f, true);
+			}
+		};
+
+		float peakLavaSplash = 0.0f;
+		Vector3f splashPos = new Vector3f();
+		for (int f = 0; f < 60; f++) {
+			sim.step(1.0f / 60.0f, lavaPool);
+			peakLavaSplash = Math.max(peakLavaSplash, sim.consumeLavaSplash(splashPos));
+		}
+
+		RigidBodyPart torso = sim.getParts().get(0);
+		float yAfter1s = torso.pos.y;
+		assertTrue(peakLavaSplash > 1.5f, "Dropping into lava should emit a spark splash; peak=" + peakLavaSplash);
+		assertTrue(sim.isInLava() && sim.isOnFire(), "Corpse in lava must ignite and track lava submersion");
+		assertTrue(torso.vel.y < 0.0f && torso.vel.y > -2.2f,
+			"Corpse should sink slowly and viscously in lava instead of floating or free-falling; vy=" + torso.vel.y);
+
+		for (int f = 0; f < 220; f++) {
+			sim.step(1.0f / 60.0f, lavaPool);
+		}
+		assertTrue(torso.pos.y < yAfter1s - 0.55f,
+			"Corpse must continue sinking steadily into deep lava (y1s=" + yAfter1s + ", yFinal=" + torso.pos.y + ")");
+
+		// Dropping burning corpse into water extinguishes fire immediately
+		WorldCollider waterPool = new WorldCollider() {
+			@Override
+			public void collectBlockColliders(double minX, double minY, double minZ, double maxX, double maxY, double maxZ, List<ColliderBox> out) {
+				if (minY < -4.0 && maxY > -5.0) {
+					out.add(new ColliderBox(-20.0, -5.0, -20.0, 20.0, -4.0, 20.0, 0.6f));
+				}
+			}
+
+			@Override
+			public FluidSample sampleFluid(double x, double y, double z, float halfHeight) {
+				return new FluidSample(0.85f, 0.0f, 0.0f, 0.0f, false);
+			}
+		};
+		boolean extinguished = false;
+		for (int f = 0; f < 10; f++) {
+			sim.step(1.0f / 60.0f, waterPool);
+			if (sim.consumeWaterExtinguishEvent()) {
+				extinguished = true;
+			}
+		}
+		assertTrue(extinguished, "Entering water must trigger extinguish steam event on burning corpse");
+		assertFalse(sim.isOnFire(), "Burning corpse must extinguish immediately upon entering water");
+	}
+
+	@Test
+	void woundSurfaceProjectorClampsFlushInsideThinLimbFaceWithRightHandedNormal() {
+		// Thin 4px Minecraft arm: 0.25m wide x 0.75m tall x 0.25m deep
+		Vector3f armHalf = new Vector3f(0.125f, 0.375f, 0.125f);
+		Vector3f[] hitPoints = {
+			new Vector3f(0.11f, 0.35f, 0.12f),  // extreme top corner edge
+			new Vector3f(-0.12f, -0.34f, 0.02f), // bottom-left edge
+			new Vector3f(0.0f, 0.0f, -0.12f)    // back face center
+		};
+		Vector3f[] inwardDirs = {
+			new Vector3f(-0.1f, 0.0f, -1.0f),
+			new Vector3f(1.0f, 0.0f, 0.0f),
+			new Vector3f(0.0f, 0.0f, 1.0f)
+		};
+
+		Vector3f c0 = new Vector3f(), c1 = new Vector3f(), c2 = new Vector3f(), c3 = new Vector3f();
+		Vector3f e1 = new Vector3f(), e2 = new Vector3f(), cross = new Vector3f();
+		for (int i = 0; i < hitPoints.length; i++) {
+			WoundSurfaceProjector.ProjectedQuad q = WoundSurfaceProjector.projectOntoSymmetricBox(
+				armHalf, hitPoints[i], inwardDirs[i], 0.16f, 0.16f, 0.0045f, i * 3 + 1
+			);
+			q.writeCorners(c0, c1, c2, c3);
+
+			// Verify outward CCW winding matches normalLocal
+			e1.set(c1).sub(c0);
+			e2.set(c3).sub(c0);
+			e1.cross(e2, cross).normalize();
+			assertTrue(cross.dot(q.normalLocal()) > 0.999f,
+				"Wound quad winding must face strictly outward along normalLocal; dot=" + cross.dot(q.normalLocal()));
+
+			// Verify every corner sits flush outside the chosen face and strictly within the limb's tangent bounds
+			Vector3f[] corners = {c0, c1, c2, c3};
+			for (Vector3f c : corners) {
+				if (Math.abs(q.normalLocal().x) > 0.5f) {
+					assertEquals(Math.signum(q.normalLocal().x) * (armHalf.x + 0.0045f), c.x, 1e-4f);
+					assertTrue(Math.abs(c.y) <= armHalf.y + 1e-4f && Math.abs(c.z) <= armHalf.z + 1e-4f,
+						"Corner overhung X-face of thin arm: " + c);
+				} else if (Math.abs(q.normalLocal().y) > 0.5f) {
+					assertEquals(Math.signum(q.normalLocal().y) * (armHalf.y + 0.0045f), c.y, 1e-4f);
+					assertTrue(Math.abs(c.x) <= armHalf.x + 1e-4f && Math.abs(c.z) <= armHalf.z + 1e-4f,
+						"Corner overhung Y-face of thin arm: " + c);
+				} else {
+					assertEquals(Math.signum(q.normalLocal().z) * (armHalf.z + 0.0045f), c.z, 1e-4f);
+					assertTrue(Math.abs(c.x) <= armHalf.x + 1e-4f && Math.abs(c.y) <= armHalf.y + 1e-4f,
+						"Corner overhung Z-face of thin arm: " + c);
+				}
+			}
+		}
+	}
+
 	private static String describeSleepState(String label, RagdollSimulation sim) {
 		StringBuilder sb = new StringBuilder(label).append("(sleep=").append(sim.isSleeping());
 		for (RigidBodyPart p : sim.getParts()) {

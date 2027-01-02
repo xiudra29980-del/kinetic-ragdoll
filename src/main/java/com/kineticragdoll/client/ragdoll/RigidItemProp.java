@@ -175,26 +175,51 @@ public final class RigidItemProp {
 				level.playLocalSound(splashPos.x, splashPos.y, splashPos.z, SoundEvents.GENERIC_SPLASH, SoundSource.NEUTRAL, Math.min(0.45f, 0.14f + waterSplash * 0.05f), 1.15f, false);
 			}
 		}
+		float lavaSplash = this.simulation.consumeLavaSplash(splashPos);
+		if (cfg.lavaBurnEnabled && lavaSplash > 1.1f && this.soundCooldown <= 0.0f) {
+			this.soundCooldown = 0.22f;
+			BloodParticleEffects.spawnLavaSplash(level, splashPos, lavaSplash * 0.45f);
+			if (cfg.impactSounds) {
+				level.playLocalSound(splashPos.x, splashPos.y, splashPos.z, SoundEvents.LAVA_EXTINGUISH, SoundSource.NEUTRAL, 0.28f, 1.35f, false);
+			}
+		}
 
 		for (int i = 0; i < this.gibPools.size(); i++) {
 			this.gibPools.get(i).step(dt);
 		}
 
 		float impact = this.simulation.consumeMaxImpactSpeed();
-		if (impact > 2.2f && this.soundCooldown <= 0.0f) {
-			this.soundCooldown = 0.16f;
+		boolean isBoneProp = this.kind == PropKind.BONE_GIB || this.kind == PropKind.SKULL_GIB;
+		float impactThreshold = isBoneProp ? 0.82f : 2.2f;
+		if (impact > impactThreshold && this.soundCooldown <= 0.0f) {
+			this.soundCooldown = isBoneProp ? 0.085f : 0.16f;
 			if (cfg.impactSounds) {
-				SoundEvent snd = switch (this.kind) {
-					case DISARMED_WEAPON, METAL_GIB -> SoundEvents.CHAIN_FALL;
-					case BONE_GIB, SKULL_GIB -> SoundEvents.BONE_BLOCK_FALL;
-					case SLIME_GIB -> SoundEvents.SLIME_BLOCK_FALL;
-					case EXPLOSIVE_GIB -> SoundEvents.SAND_BREAK;
-					case FLESH_GIB -> SoundEvents.MUD_FALL;
-				};
-				float vol = Math.min(0.45f, 0.12f + (impact - 2.0f) * 0.05f);
-				float pitch = (this.kind == PropKind.DISARMED_WEAPON || this.kind == PropKind.METAL_GIB)
-					? 1.35f : (this.kind == PropKind.FLESH_GIB || this.kind == PropKind.SLIME_GIB ? 0.88f : 1.12f);
-				level.playLocalSound(this.body.pos.x, this.body.pos.y, this.body.pos.z, snd, SoundSource.NEUTRAL, vol, pitch, false);
+				if (isBoneProp) {
+					float strength = Mth.clamp((impact - 0.70f) / 4.2f, 0.08f, 1.0f);
+					float pitch = Mth.clamp(
+						(this.kind == PropKind.SKULL_GIB ? 0.86f : 1.08f) + (level.random.nextFloat() - 0.35f) * 0.42f,
+						0.78f, 1.56f
+					);
+					float vol = Mth.clamp(0.16f + strength * 0.38f, 0.16f, 0.56f);
+					level.playLocalSound(this.body.pos.x, this.body.pos.y, this.body.pos.z, SoundEvents.BONE_BLOCK_HIT, SoundSource.NEUTRAL, vol, pitch, false);
+					if (impact > 1.55f) {
+						level.playLocalSound(this.body.pos.x, this.body.pos.y, this.body.pos.z, SoundEvents.BONE_BLOCK_FALL, SoundSource.NEUTRAL, vol * 0.85f, Mth.clamp(pitch * 0.92f, 0.72f, 1.48f), false);
+					}
+					if (impact > 2.40f) {
+						level.playLocalSound(this.body.pos.x, this.body.pos.y, this.body.pos.z, SoundEvents.SKELETON_STEP, SoundSource.NEUTRAL, vol * 0.55f, Mth.clamp(pitch * 1.08f, 0.85f, 1.58f), false);
+					}
+				} else {
+					SoundEvent snd = switch (this.kind) {
+						case DISARMED_WEAPON, METAL_GIB -> SoundEvents.CHAIN_FALL;
+						case SLIME_GIB -> SoundEvents.SLIME_BLOCK_FALL;
+						case EXPLOSIVE_GIB -> SoundEvents.SAND_BREAK;
+						default -> SoundEvents.MUD_FALL;
+					};
+					float vol = Math.min(0.45f, 0.12f + (impact - 2.0f) * 0.05f);
+					float pitch = (this.kind == PropKind.DISARMED_WEAPON || this.kind == PropKind.METAL_GIB)
+						? 1.35f : (this.kind == PropKind.FLESH_GIB || this.kind == PropKind.SLIME_GIB ? 0.88f : 1.12f);
+					level.playLocalSound(this.body.pos.x, this.body.pos.y, this.body.pos.z, snd, SoundSource.NEUTRAL, vol, pitch, false);
+				}
 			}
 
 			if ((this.kind == PropKind.FLESH_GIB || this.kind == PropKind.SLIME_GIB) && cfg.bloodEnabled && this.bloodProfile.hasBlood()) {
@@ -221,6 +246,30 @@ public final class RigidItemProp {
 
 	public void applyExplosion(Vector3f center, float radius, float strength, long seed) {
 		this.simulation.applyRadialExplosion(center, radius, strength, seed);
+	}
+
+	public double raycastDistance(Vec3 rayOrigin, Vec3 rayDir, double maxDist) {
+		if (this.discarded) {
+			return -1.0;
+		}
+		double rad = Math.max(0.20, this.body.boundingRadius + 0.12);
+		double ox = rayOrigin.x - this.body.pos.x;
+		double oy = rayOrigin.y - this.body.pos.y;
+		double oz = rayOrigin.z - this.body.pos.z;
+		double proj = -(ox * rayDir.x + oy * rayDir.y + oz * rayDir.z);
+		if (proj < 0.0 || proj > maxDist) {
+			return -1.0;
+		}
+		double cx = ox + rayDir.x * proj;
+		double cy = oy + rayDir.y * proj;
+		double cz = oz + rayDir.z * proj;
+		double dSq = cx * cx + cy * cy + cz * cz;
+		return dSq <= rad * rad ? proj : -1.0;
+	}
+
+	public void applySingleMeleeKick(Vector3f hitPoint, Vector3f directionNorm, float speed) {
+		Vector3f imp = new Vector3f(directionNorm).mul(speed * this.body.mass);
+		this.simulation.applyImpulseToPart(this.body, hitPoint, imp, speed * 1.25f);
 	}
 
 	//? if >=1.21.11 {

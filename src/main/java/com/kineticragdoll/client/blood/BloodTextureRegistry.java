@@ -21,14 +21,24 @@ public final class BloodTextureRegistry {
 	private static final int VARIANT_COUNT = 4;
 	private static final int SPATTER_VARIANT_COUNT = 4;
 	private static final int WALL_DRIP_VARIANT_COUNT = 3;
+	private static final int WOUND_SLASH_VARIANTS = 3;
+	private static final int WOUND_PUNCTURE_VARIANTS = 2;
+	private static final int WOUND_BONE_VARIANTS = 3;
+	private static final int WOUND_METAL_VARIANTS = 3;
 	private static final int TEX_SIZE = 24;
 	private static final int SPATTER_TEX_SIZE = 12;
 	private static final int WALL_DRIP_W = 16;
 	private static final int WALL_DRIP_H = 32;
+	private static final int WOUND_TEX_SIZE = 16;
+	private static final int PUNCTURE_TEX_SIZE = 12;
 	//? if >=1.21.11 {
 	private static final Identifier[] IDS = new Identifier[VARIANT_COUNT];
 	private static final Identifier[] SPATTER_IDS = new Identifier[SPATTER_VARIANT_COUNT];
 	private static final Identifier[] WALL_DRIP_IDS = new Identifier[WALL_DRIP_VARIANT_COUNT];
+	private static final Identifier[] WOUND_SLASH_IDS = new Identifier[WOUND_SLASH_VARIANTS];
+	private static final Identifier[] WOUND_PUNCTURE_IDS = new Identifier[WOUND_PUNCTURE_VARIANTS];
+	private static final Identifier[] WOUND_BONE_IDS = new Identifier[WOUND_BONE_VARIANTS];
+	private static final Identifier[] WOUND_METAL_IDS = new Identifier[WOUND_METAL_VARIANTS];
 	private static boolean initialized;
 
 	private BloodTextureRegistry() {
@@ -47,6 +57,26 @@ public final class BloodTextureRegistry {
 	public static Identifier getWallDripTexture(int variant) {
 		ensureInitialized();
 		return WALL_DRIP_IDS[Math.floorMod(variant, WALL_DRIP_VARIANT_COUNT)];
+	}
+
+	public static Identifier getWoundSlashTexture(int variant) {
+		ensureInitialized();
+		return WOUND_SLASH_IDS[Math.floorMod(variant, WOUND_SLASH_VARIANTS)];
+	}
+
+	public static Identifier getWoundPunctureTexture(int variant) {
+		ensureInitialized();
+		return WOUND_PUNCTURE_IDS[Math.floorMod(variant, WOUND_PUNCTURE_VARIANTS)];
+	}
+
+	public static Identifier getBoneCrackTexture(int variant) {
+		ensureInitialized();
+		return WOUND_BONE_IDS[Math.floorMod(variant, WOUND_BONE_VARIANTS)];
+	}
+
+	public static Identifier getMetalScratchTexture(int variant) {
+		ensureInitialized();
+		return WOUND_METAL_IDS[Math.floorMod(variant, WOUND_METAL_VARIANTS)];
 	}
 
 	private static void ensureInitialized() {
@@ -76,11 +106,43 @@ public final class BloodTextureRegistry {
 			String label = "kinetic_ragdoll_blood_wall_drip_" + v;
 			mc.getTextureManager().register(id, new DynamicTexture(() -> label, img));
 		}
+		for (int v = 0; v < WOUND_SLASH_VARIANTS; v++) {
+			Identifier id = KineticRagdollMod.id("dynamic/wound_slash_" + v);
+			WOUND_SLASH_IDS[v] = id;
+			NativeImage img = generateWoundSlashImage(120_000L + v * 4999L, v);
+			String label = "kinetic_ragdoll_wound_slash_" + v;
+			mc.getTextureManager().register(id, new DynamicTexture(() -> label, img));
+		}
+		for (int v = 0; v < WOUND_PUNCTURE_VARIANTS; v++) {
+			Identifier id = KineticRagdollMod.id("dynamic/wound_puncture_" + v);
+			WOUND_PUNCTURE_IDS[v] = id;
+			NativeImage img = generateWoundPunctureImage(150_000L + v * 5233L);
+			String label = "kinetic_ragdoll_wound_puncture_" + v;
+			mc.getTextureManager().register(id, new DynamicTexture(() -> label, img));
+		}
+		for (int v = 0; v < WOUND_BONE_VARIANTS; v++) {
+			Identifier id = KineticRagdollMod.id("dynamic/wound_bone_crack_" + v);
+			WOUND_BONE_IDS[v] = id;
+			NativeImage img = generateBoneCrackImage(180_000L + v * 6827L, v);
+			String label = "kinetic_ragdoll_wound_bone_crack_" + v;
+			mc.getTextureManager().register(id, new DynamicTexture(() -> label, img));
+		}
+		for (int v = 0; v < WOUND_METAL_VARIANTS; v++) {
+			Identifier id = KineticRagdollMod.id("dynamic/wound_metal_scratch_" + v);
+			WOUND_METAL_IDS[v] = id;
+			NativeImage img = generateMetalScratchImage(210_000L + v * 7351L, v);
+			String label = "kinetic_ragdoll_wound_metal_scratch_" + v;
+			mc.getTextureManager().register(id, new DynamicTexture(() -> label, img));
+		}
 	}
 	//?} else {
 	/*private static final ResourceLocation[] IDS = new ResourceLocation[VARIANT_COUNT];
 	private static final ResourceLocation[] SPATTER_IDS = new ResourceLocation[SPATTER_VARIANT_COUNT];
 	private static final ResourceLocation[] WALL_DRIP_IDS = new ResourceLocation[WALL_DRIP_VARIANT_COUNT];
+	private static final ResourceLocation[] WOUND_SLASH_IDS = new ResourceLocation[WOUND_SLASH_VARIANTS];
+	private static final ResourceLocation[] WOUND_PUNCTURE_IDS = new ResourceLocation[WOUND_PUNCTURE_VARIANTS];
+	private static final ResourceLocation[] WOUND_BONE_IDS = new ResourceLocation[WOUND_BONE_VARIANTS];
+	private static final ResourceLocation[] WOUND_METAL_IDS = new ResourceLocation[WOUND_METAL_VARIANTS];
 	private static boolean initialized;
 
 	private BloodTextureRegistry() {
@@ -99,6 +161,26 @@ public final class BloodTextureRegistry {
 	public static ResourceLocation getWallDripTexture(int variant) {
 		ensureInitialized();
 		return WALL_DRIP_IDS[Math.floorMod(variant, WALL_DRIP_VARIANT_COUNT)];
+	}
+
+	public static ResourceLocation getWoundSlashTexture(int variant) {
+		ensureInitialized();
+		return WOUND_SLASH_IDS[Math.floorMod(variant, WOUND_SLASH_VARIANTS)];
+	}
+
+	public static ResourceLocation getWoundPunctureTexture(int variant) {
+		ensureInitialized();
+		return WOUND_PUNCTURE_IDS[Math.floorMod(variant, WOUND_PUNCTURE_VARIANTS)];
+	}
+
+	public static ResourceLocation getBoneCrackTexture(int variant) {
+		ensureInitialized();
+		return WOUND_BONE_IDS[Math.floorMod(variant, WOUND_BONE_VARIANTS)];
+	}
+
+	public static ResourceLocation getMetalScratchTexture(int variant) {
+		ensureInitialized();
+		return WOUND_METAL_IDS[Math.floorMod(variant, WOUND_METAL_VARIANTS)];
 	}
 
 	private static void ensureInitialized() {
@@ -125,6 +207,30 @@ public final class BloodTextureRegistry {
 			NativeImage img = generateWallDripImage(80_000L + v * 9377L);
 			mc.getTextureManager().register(id, new DynamicTexture(img));
 		}
+		for (int v = 0; v < WOUND_SLASH_VARIANTS; v++) {
+			ResourceLocation id = KineticRagdollMod.id("dynamic/wound_slash_" + v);
+			WOUND_SLASH_IDS[v] = id;
+			NativeImage img = generateWoundSlashImage(120_000L + v * 4999L, v);
+			mc.getTextureManager().register(id, new DynamicTexture(img));
+		}
+		for (int v = 0; v < WOUND_PUNCTURE_VARIANTS; v++) {
+			ResourceLocation id = KineticRagdollMod.id("dynamic/wound_puncture_" + v);
+			WOUND_PUNCTURE_IDS[v] = id;
+			NativeImage img = generateWoundPunctureImage(150_000L + v * 5233L);
+			mc.getTextureManager().register(id, new DynamicTexture(img));
+		}
+		for (int v = 0; v < WOUND_BONE_VARIANTS; v++) {
+			ResourceLocation id = KineticRagdollMod.id("dynamic/wound_bone_crack_" + v);
+			WOUND_BONE_IDS[v] = id;
+			NativeImage img = generateBoneCrackImage(180_000L + v * 6827L, v);
+			mc.getTextureManager().register(id, new DynamicTexture(img));
+		}
+		for (int v = 0; v < WOUND_METAL_VARIANTS; v++) {
+			ResourceLocation id = KineticRagdollMod.id("dynamic/wound_metal_scratch_" + v);
+			WOUND_METAL_IDS[v] = id;
+			NativeImage img = generateMetalScratchImage(210_000L + v * 7351L, v);
+			mc.getTextureManager().register(id, new DynamicTexture(img));
+		}
 	}
 	*///?}
 
@@ -141,6 +247,14 @@ public final class BloodTextureRegistry {
 		img.setPixel(x, y, ARGB.color(a, c, c, c));
 		//?} else {
 		/*img.setPixelRGBA(x, y, FastColor.ABGR32.color(a, c, c, c));
+		*///?}
+	}
+
+	private static void setRgbaPixel(NativeImage img, int x, int y, int a, int r, int g, int b) {
+		//? if >=1.21.11 {
+		img.setPixel(x, y, ARGB.color(a, r, g, b));
+		//?} else {
+		/*img.setPixelRGBA(x, y, FastColor.ABGR32.color(a, b, g, r));
 		*///?}
 	}
 
@@ -314,6 +428,200 @@ public final class BloodTextureRegistry {
 			}
 		}
 
+		return img;
+	}
+
+	/**
+	 * Pixel-art diagonal blade slash gash (tinted at render time by BloodProfile):
+	 * deep dark central cut flanked by softer crimson/ichor seepage pixels.
+	 */
+	private static NativeImage generateWoundSlashImage(long seed, int variant) {
+		NativeImage img = new NativeImage(WOUND_TEX_SIZE, WOUND_TEX_SIZE, true);
+		Random rng = new Random(seed);
+		for (int y = 0; y < WOUND_TEX_SIZE; y++) {
+			for (int x = 0; x < WOUND_TEX_SIZE; x++) {
+				setClearPixel(img, x, y);
+			}
+		}
+
+		float slope = switch (variant % 3) {
+			case 0 -> 0.85f;
+			case 1 -> 0.58f;
+			default -> 1.15f;
+		};
+		float curve = (variant == 1 ? 0.10f : -0.08f);
+		float halfLen = 6.2f;
+
+		for (int py = 1; py < WOUND_TEX_SIZE - 1; py++) {
+			for (int px = 1; px < WOUND_TEX_SIZE - 1; px++) {
+				float nx = px + 0.5f - 8.0f;
+				float ny = py + 0.5f - 8.0f;
+				float along = (nx + ny * slope) / (float) Math.sqrt(1.0f + slope * slope);
+				float perp = (ny - nx * slope) / (float) Math.sqrt(1.0f + slope * slope) - curve * along * along * 0.25f;
+				float absAlong = Math.abs(along);
+				if (absAlong > halfLen) {
+					continue;
+				}
+				float taper = 1.0f - (absAlong / halfLen) * (absAlong / halfLen);
+				float coreWidth = 0.55f + 0.72f * taper;
+				float haloWidth = 1.25f + 1.35f * taper;
+				float absPerp = Math.abs(perp);
+
+				if (absPerp <= coreWidth) {
+					int c = 72 + rng.nextInt(38);
+					setGrayPixel(img, px, py, 244, c);
+				} else if (absPerp <= haloWidth && rng.nextFloat() < (0.85f - 0.35f * (absPerp / haloWidth))) {
+					int c = 175 + rng.nextInt(65);
+					int a = 155 + rng.nextInt(68);
+					setGrayPixel(img, px, py, a, c);
+				}
+			}
+		}
+		// 2 tiny 1px seepage flecks alongside the slash
+		for (int i = 0; i < 2; i++) {
+			int fx = 4 + rng.nextInt(8);
+			int fy = 4 + rng.nextInt(8);
+			if (rng.nextFloat() < 0.75f) {
+				setGrayPixel(img, fx, fy, 170, 195 + rng.nextInt(45));
+			}
+		}
+		return img;
+	}
+
+	/**
+	 * Tight pixel-art arrow entry puncture hole + blood halo around the shaft.
+	 */
+	private static NativeImage generateWoundPunctureImage(long seed) {
+		NativeImage img = new NativeImage(PUNCTURE_TEX_SIZE, PUNCTURE_TEX_SIZE, true);
+		Random rng = new Random(seed);
+		for (int py = 0; py < PUNCTURE_TEX_SIZE; py++) {
+			for (int px = 0; px < PUNCTURE_TEX_SIZE; px++) {
+				float dx = px + 0.5f - 6.0f;
+				float dy = py + 0.5f - 6.0f;
+				float dist = (float) Math.sqrt(dx * dx + dy * dy);
+				if (dist <= 1.35f) {
+					setGrayPixel(img, px, py, 248, 56 + rng.nextInt(26));
+				} else if (dist <= 3.15f + (rng.nextFloat() - 0.5f) * 1.15f) {
+					float t = (dist - 1.2f) / 2.2f;
+					int c = Math.max(120, Math.min(238, Math.round(145 + t * 82 + (rng.nextFloat() - 0.5f) * 28)));
+					int a = Math.max(120, Math.min(230, Math.round((1.0f - t * 0.45f) * 225)));
+					setGrayPixel(img, px, py, a, c);
+				} else {
+					setClearPixel(img, px, py);
+				}
+			}
+		}
+		return img;
+	}
+
+	/**
+	 * Pale bone fracture crack for Skeletons: crisp light chipped-bone edge highlighting
+	 * a jagged dark hairline fissure so cracks read cleanly on both white & wither bones.
+	 */
+	private static NativeImage generateBoneCrackImage(long seed, int variant) {
+		NativeImage img = new NativeImage(WOUND_TEX_SIZE, WOUND_TEX_SIZE, true);
+		Random rng = new Random(seed);
+		for (int y = 0; y < WOUND_TEX_SIZE; y++) {
+			for (int x = 0; x < WOUND_TEX_SIZE; x++) {
+				setClearPixel(img, x, y);
+			}
+		}
+
+		// Main jagged fracture spine across the 16x16 patch
+		int x = 3;
+		int y = variant == 1 ? 5 : 3;
+		int steps = 10;
+		int[] pathX = new int[steps];
+		int[] pathY = new int[steps];
+		for (int i = 0; i < steps; i++) {
+			pathX[i] = Math.max(2, Math.min(13, x));
+			pathY[i] = Math.max(2, Math.min(13, y));
+			x += 1;
+			if (i % 2 == 0 || rng.nextFloat() < 0.62f) {
+				y += (variant == 2 && i > 5) ? -1 : 1;
+			}
+		}
+
+		// Draw light pale chipped-bone border first, then dark hairline fracture on top
+		for (int i = 0; i < steps; i++) {
+			int cx = pathX[i];
+			int cy = pathY[i];
+			for (int oy = -1; oy <= 1; oy++) {
+				for (int ox = -1; ox <= 1; ox++) {
+					if (ox == 0 && oy == 0) {
+						continue;
+					}
+					int nx = cx + ox;
+					int ny = cy + oy;
+					if (nx >= 1 && nx < 15 && ny >= 1 && ny < 15 && (Math.abs(ox) + Math.abs(oy) == 1) && rng.nextFloat() < 0.72f) {
+						int shade = 228 + rng.nextInt(24);
+						setRgbaPixel(img, nx, ny, 210, shade, shade - 4, shade - 14);
+					}
+				}
+			}
+		}
+		// Side fork crack for authentic bone fracture look
+		int forkX = pathX[4];
+		int forkY = pathY[4];
+		for (int f = 1; f <= 3; f++) {
+			int fx = Math.max(2, Math.min(13, forkX + (variant == 0 ? 0 : f)));
+			int fy = Math.max(2, Math.min(13, forkY - f));
+			setRgbaPixel(img, Math.min(14, fx + 1), fy, 195, 236, 232, 220);
+			setRgbaPixel(img, fx, fy, 225, 68, 66, 60);
+		}
+		for (int i = 0; i < steps; i++) {
+			int dark = 48 + rng.nextInt(24);
+			setRgbaPixel(img, pathX[i], pathY[i], 238, dark, dark - 2, dark - 5);
+		}
+		return img;
+	}
+
+	/**
+	 * Dark metallic steel gouge / blade scratch for Iron Golems:
+	 * deep dark gunmetal groove with a crisp bright scraped-iron bevel rim.
+	 */
+	private static NativeImage generateMetalScratchImage(long seed, int variant) {
+		NativeImage img = new NativeImage(WOUND_TEX_SIZE, WOUND_TEX_SIZE, true);
+		Random rng = new Random(seed);
+		for (int y = 0; y < WOUND_TEX_SIZE; y++) {
+			for (int x = 0; x < WOUND_TEX_SIZE; x++) {
+				setClearPixel(img, x, y);
+			}
+		}
+
+		float slope = switch (variant % 3) {
+			case 0 -> 0.75f;
+			case 1 -> 0.35f;
+			default -> 1.10f;
+		};
+		float halfLen = 6.4f;
+		for (int py = 1; py < WOUND_TEX_SIZE - 1; py++) {
+			for (int px = 1; px < WOUND_TEX_SIZE - 1; px++) {
+				float nx = px + 0.5f - 8.0f;
+				float ny = py + 0.5f - 8.0f;
+				float along = (nx + ny * slope) / (float) Math.sqrt(1.0f + slope * slope);
+				float perp = (ny - nx * slope) / (float) Math.sqrt(1.0f + slope * slope);
+				float absAlong = Math.abs(along);
+				if (absAlong > halfLen) {
+					continue;
+				}
+				float taper = 1.0f - (absAlong / halfLen) * (absAlong / halfLen);
+				float grooveHalf = 0.45f + 0.55f * taper;
+				if (Math.abs(perp) <= grooveHalf) {
+					// Deep dark gunmetal gouge
+					int g = 34 + rng.nextInt(24);
+					setRgbaPixel(img, px, py, 244, g, g + 3, g + 8);
+				} else if (perp > grooveHalf && perp <= grooveHalf + 1.05f && rng.nextFloat() < 0.78f) {
+					// Bright scraped-iron bevel highlight along one rim
+					int s = 172 + rng.nextInt(38);
+					setRgbaPixel(img, px, py, 190, s, s + 4, s + 8);
+				} else if (perp < -grooveHalf && perp >= -(grooveHalf + 0.90f) && rng.nextFloat() < 0.55f) {
+					// Subtle dark oxidized dent shadow on opposite rim
+					int d = 66 + rng.nextInt(22);
+					setRgbaPixel(img, px, py, 175, d, d + 2, d + 5);
+				}
+			}
+		}
 		return img;
 	}
 }
